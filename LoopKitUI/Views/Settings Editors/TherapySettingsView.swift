@@ -448,8 +448,13 @@ extension TherapySettingsView {
                 title: therapySetting.title,
                 descriptiveText: therapySetting.descriptiveText(appName: appName),
                 destination: { dismiss in
-                    screen(for: therapySetting, dismiss: dismiss)
-                        .environment(\.dismissAction, dismiss)
+                    EditorWithHistoryWrapper(
+                        showHistory: mode == .settings && viewModel.settingsProvider != nil,
+                        therapySetting: therapySetting,
+                        settingsProvider: viewModel.settingsProvider,
+                        editor: screen(for: therapySetting, dismiss: dismiss)
+                            .environment(\.dismissAction, dismiss)
+                    )
                 },
                 content: content
             )
@@ -627,6 +632,30 @@ public struct TherapySettingsView_Previews: PreviewProvider {
                 .previewDevice(PreviewDevice(rawValue: "iPhone SE 2"))
                 .previewDisplayName("SE light (Empty TherapySettings)")
                 .environmentObject(DisplayGlucosePreference(displayGlucoseUnit: .millimolesPerLiter))
+        }
+    }
+}
+
+struct EditorWithHistoryWrapper<Editor: View>: View {
+    let showHistory: Bool
+    let therapySetting: TherapySetting
+    let settingsProvider: SettingsHistoryProvider?
+    let editor: Editor
+
+    var body: some View {
+        if showHistory {
+            TabView {
+                editor.tag(0)
+                TherapySettingHistoryView(
+                    therapySetting: therapySetting,
+                    settingsProvider: settingsProvider
+                )
+                .tag(1)
+            }
+            .tabViewStyle(.page(indexDisplayMode: .always))
+            .indexViewStyle(.page(backgroundDisplayMode: .always))
+        } else {
+            editor
         }
     }
 }

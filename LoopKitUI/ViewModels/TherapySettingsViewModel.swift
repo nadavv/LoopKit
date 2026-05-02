@@ -18,27 +18,32 @@ public protocol TherapySettingsViewModelDelegate: AnyObject {
     func pumpSupportedIncrements() -> PumpSupportedIncrements?
 }
 
+public typealias SettingsHistoryProvider = () async throws -> [StoredSettings]
+
 public class TherapySettingsViewModel: ObservableObject {
-    
+
     @Published public var therapySettings: TherapySettings
     private let initialTherapySettings: TherapySettings
     let sensitivityOverridesEnabled: Bool
     let adultChildInsulinModelSelectionEnabled: Bool
     public var prescription: Prescription?
+    public var settingsProvider: SettingsHistoryProvider?
 
     private weak var delegate: TherapySettingsViewModelDelegate?
-    
+
     public init(therapySettings: TherapySettings,
                 pumpSupportedIncrements: (() -> PumpSupportedIncrements?)? = nil,
                 sensitivityOverridesEnabled: Bool = false,
                 adultChildInsulinModelSelectionEnabled: Bool = false,
                 prescription: Prescription? = nil,
+                settingsProvider: SettingsHistoryProvider? = nil,
                 delegate: TherapySettingsViewModelDelegate? = nil) {
         self.therapySettings = therapySettings
         self.initialTherapySettings = therapySettings
         self.sensitivityOverridesEnabled = sensitivityOverridesEnabled
         self.adultChildInsulinModelSelectionEnabled = adultChildInsulinModelSelectionEnabled
         self.prescription = prescription
+        self.settingsProvider = settingsProvider
         self.delegate = delegate
     }
 

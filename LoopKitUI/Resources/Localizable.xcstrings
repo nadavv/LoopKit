@@ -1005,6 +1005,9 @@
         }
       }
     },
+    "%.2f U/day" : {
+      "comment" : "Daily basal total"
+    },
     "%@" : {
       "localizations" : {
         "ar" : {
@@ -3327,6 +3330,9 @@
           }
         }
       }
+    },
+    "%d entries" : {
+      "comment" : "Schedule entry count (1: count)"
     },
     "%lld" : {
       "localizations" : {
@@ -7301,6 +7307,12 @@
         }
       }
     },
+    "Change History" : {
+      "comment" : "Section header for therapy setting change history"
+    },
+    "Changes to %@ will appear here." : {
+      "comment" : "Subtitle when no therapy setting history exists (1: setting name)"
+    },
     "Changes will only apply this time you enable the override. The default settings of %@ will not be affected." : {
       "comment" : "Footer text for customizing an override from a preset (1: preset name)",
       "extractionState" : "manual",
@@ -9667,6 +9679,9 @@
           }
         }
       }
+    },
+    "Current" : {
+      "comment" : "Badge for the current therapy setting value"
     },
     "Custom" : {
       "comment" : "The text for a custom preset\nTitle for custom override history cell",
@@ -14072,6 +14087,9 @@
         }
       }
     },
+    "g/U" : {
+      "comment" : "Carb ratio unit"
+    },
     "Get help with Therapy Settings" : {
       "comment" : "Support button for Therapy Settings",
       "localizations" : {
@@ -16949,6 +16967,9 @@
         }
       }
     },
+    "Loading history…" : {
+      "comment" : "Loading indicator for therapy setting history"
+    },
     "Low Basal Rate" : {
       "comment" : "Title text for the low basal rate warning",
       "localizations" : {
@@ -18527,6 +18548,12 @@
           }
         }
       }
+    },
+    "Max Basal" : {
+      "comment" : "Max basal rate label"
+    },
+    "Max Bolus" : {
+      "comment" : "Max bolus label"
     },
     "Maximum Basal Rate" : {
       "comment" : "The title text for the maximum basal rate value",
@@ -20169,6 +20196,12 @@
         }
       }
     },
+    "No Changes Recorded" : {
+      "comment" : "Title when no therapy setting history exists"
+    },
+    "Not set" : {
+      "comment" : "Label when therapy setting has no value"
+    },
     "Nothing to See Here!" : {
       "localizations" : {
         "ar" : {
@@ -21785,6 +21818,9 @@
         }
       }
     },
+    "Previous:" : {
+      "comment" : "Previous value label"
+    },
     "Progressing." : {
       "comment" : "Accessibility label for ProgressIndicatorView when showIndeterminantProgress",
       "localizations" : {
@@ -22517,6 +22553,15 @@
           }
         }
       }
+    },
+    "Rapid-Acting Adult" : {
+      "comment" : "Insulin model name"
+    },
+    "Rapid-Acting Child" : {
+      "comment" : "Insulin model name"
+    },
+    "Recent Changes" : {
+      "comment" : "Overview chart title for therapy setting history"
     },
     "Required" : {
       "comment" : "The default placeholder string for a credential",
