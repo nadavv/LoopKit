@@ -11,8 +11,14 @@ import HealthKit
 
 class TherapySettingHistoryFilterTests: XCTestCase {
 
+    // Reader note: `StoredSettings: Equatable` is synthesized over `syncIdentifier: UUID = UUID()`,
+    // so two default-constructed `StoredSettings` are never equal. Tests below compare specific
+    // schedule fields rather than the full struct on purpose.
+
     let mgdL = HKUnit(from: "mg/dL")
+    let mmolL = HKUnit(from: "mmol/L")
     let isfUnit = HKUnit(from: "mg/dL").unitDivided(by: .internationalUnit())
+    let isfUnitMmol = HKUnit(from: "mmol/L").unitDivided(by: .internationalUnit())
 
     func daysAgo(_ n: Int) -> Date {
         Calendar.current.date(byAdding: .day, value: -n, to: Date())!
@@ -520,7 +526,7 @@ class TherapySettingHistoryFilterTests: XCTestCase {
         XCTAssertEqual(value!, 105.0, accuracy: 0.01)
     }
 
-    func testAnalyzeTrend_tighteningGlucoseRange_detectedAsDecreasing() {
+    func testAnalyzeTrend_loweringGlucoseTargetMidpoint_detectedAsDecreasing() {
         let changes = [
             TherapySettingChange(date: daysAgo(0), settings: StoredSettings(glucoseTargetRangeSchedule: glucoseSchedule(low: 90, high: 100))),
             TherapySettingChange(date: daysAgo(10), settings: StoredSettings(glucoseTargetRangeSchedule: glucoseSchedule(low: 95, high: 110))),
@@ -529,5 +535,173 @@ class TherapySettingHistoryFilterTests: XCTestCase {
         let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .glucoseTargetRange)
         XCTAssertNotNil(result)
         XCTAssertEqual(result?.direction, .decreasing)
+    }
+
+    // MARK: - Trend Analysis: Cross-Unit Equivalence
+    //
+    // These tests guard against the bug where snapshots stored in different
+    // glucose units (mg/dL vs mmol/L) are compared as raw doubles, producing
+    // a nonsense trend. After unit canonicalization, equivalent values should
+    // yield a near-zero percent change.
+
+    func testAnalyzeTrend_suspendThreshold_unitMismatch_reportsStable() {
+        // 3.9 mmol/L ≈ 70.27 mg/dL — equivalent values, different units.
+        let changes = [
+            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(
+                suspendThreshold: GlucoseThreshold(unit: mgdL, value: 70))),
+            TherapySettingChange(date: daysAgo(30), settings: StoredSettings(
+                suspendThreshold: GlucoseThreshold(unit: mmolL, value: 3.9))),
+        ]
+        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .suspendThreshold)
+        XCTAssertNotNil(result)
+        XCTAssertEqual(result!.percentChange, 0, accuracy: 1.0,
+                       "Equivalent thresholds in different units should yield ~0% change")
+    }
+
+    func testAnalyzeTrend_glucoseTargetRange_unitMismatch_reportsStable() {
+        // 5.0–6.1 mmol/L ≈ 90–110 mg/dL.
+        let mgdLSchedule = GlucoseRangeSchedule(unit: mgdL, dailyItems: [
+            RepeatingScheduleValue(startTime: 0, value: DoubleRange(minValue: 90, maxValue: 110)),
+        ])
+        let mmolSchedule = GlucoseRangeSchedule(unit: mmolL, dailyItems: [
+            RepeatingScheduleValue(startTime: 0, value: DoubleRange(minValue: 5.0, maxValue: 6.1)),
+        ])
+        let changes = [
+            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(glucoseTargetRangeSchedule: mgdLSchedule)),
+            TherapySettingChange(date: daysAgo(30), settings: StoredSettings(glucoseTargetRangeSchedule: mmolSchedule)),
+        ]
+        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .glucoseTargetRange)
+        XCTAssertNotNil(result)
+        XCTAssertEqual(result!.percentChange, 0, accuracy: 2.0,
+                       "Equivalent target ranges in different units should yield a small percent change")
+    }
+
+    // MARK: - Trend Analysis: Magnitude Floor
+    //
+    // Guards against tiny non-zero `oldest` values producing absurd percent
+    // changes (e.g. 0.025 U/hr basal bumping to 0.5 U/hr would naively yield
+    // 1900%+). The trend should either return nil or report a bounded change.
+
+    func testAnalyzeTrend_tinyOldestBasal_doesNotReportAbsurdPercentChange() {
+        // Single-segment schedules so total() = rate * 24h, mirroring the
+        // pathological 0.025 -> 0.5 U/hr scenario directly.
+        let tinySchedule = BasalRateSchedule(dailyItems: [
+            RepeatingScheduleValue(startTime: 0, value: 0.025),
+        ])
+        let normalSchedule = BasalRateSchedule(dailyItems: [
+            RepeatingScheduleValue(startTime: 0, value: 0.5),
+        ])
+        let changes = [
+            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(basalRateSchedule: normalSchedule)),
+            TherapySettingChange(date: daysAgo(30), settings: StoredSettings(basalRateSchedule: tinySchedule)),
+        ]
+        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .basalRate)
+        if let result = result {
+            XCTAssertLessThan(abs(result.percentChange), 1000,
+                              "Tiny oldest basal must not produce a 1900%+ percent change")
+        }
+    }
+
+    // MARK: - Trend Analysis: Time-Weighted Schedule Averages
+    //
+    // Guards against the bug where adding/removing schedule cut-points without
+    // changing actual delivery moved the reported representative value (because
+    // the mean was unweighted across items). With time-weighted averaging,
+    // identical delivery should yield identical representative values.
+
+    func testAnalyzeTrend_carbRatio_segmentSplitWithSameDelivery_reportsStable() {
+        // Snapshot A: 00:00–08:00 @ 10, 08:00–24:00 @ 8
+        //   true daily avg = (10*8 + 8*16) / 24 = 8.667
+        let scheduleA = CarbRatioSchedule(unit: .gram(), dailyItems: [
+            RepeatingScheduleValue(startTime: 0, value: 10),
+            RepeatingScheduleValue(startTime: TimeInterval(hours: 8), value: 8),
+        ])
+        // Snapshot B: 00:00–08:00 @ 10, 08:00–16:00 @ 8, 16:00–24:00 @ 8
+        //   same delivery as A, just an extra cut-point at 16:00
+        //   true daily avg = (10*8 + 8*8 + 8*8) / 24 = 8.667
+        let scheduleB = CarbRatioSchedule(unit: .gram(), dailyItems: [
+            RepeatingScheduleValue(startTime: 0, value: 10),
+            RepeatingScheduleValue(startTime: TimeInterval(hours: 8), value: 8),
+            RepeatingScheduleValue(startTime: TimeInterval(hours: 16), value: 8),
+        ])
+
+        // Naive unweighted: A = 9.0, B = 8.667 → ~3.7% change.
+        // Time-weighted: A = B = 8.667 → 0% change.
+        let valueA = TherapySettingHistoryFilter.extractRepresentativeValue(
+            from: StoredSettings(carbRatioSchedule: scheduleA), for: .carbRatio)
+        let valueB = TherapySettingHistoryFilter.extractRepresentativeValue(
+            from: StoredSettings(carbRatioSchedule: scheduleB), for: .carbRatio)
+        XCTAssertNotNil(valueA)
+        XCTAssertNotNil(valueB)
+        XCTAssertEqual(valueA!, 8.6667, accuracy: 0.001)
+        XCTAssertEqual(valueB!, 8.6667, accuracy: 0.001)
+
+        let changes = [
+            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(carbRatioSchedule: scheduleB)),
+            TherapySettingChange(date: daysAgo(30), settings: StoredSettings(carbRatioSchedule: scheduleA)),
+        ]
+        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .carbRatio)
+        XCTAssertNotNil(result)
+        XCTAssertEqual(result!.percentChange, 0, accuracy: 0.01,
+                       "Identical delivery split across different cut-points must yield ~0% change")
+        XCTAssertEqual(result?.direction, .stable)
+    }
+
+    func testAnalyzeTrend_insulinSensitivity_unitMismatch_reportsStable() {
+        // 50 mg/dL/U ≈ 2.775 mmol/L/U.
+        let mgdLISF = InsulinSensitivitySchedule(unit: isfUnit, dailyItems: [
+            RepeatingScheduleValue(startTime: 0, value: 50),
+        ])
+        let mmolISF = InsulinSensitivitySchedule(unit: isfUnitMmol, dailyItems: [
+            RepeatingScheduleValue(startTime: 0, value: 2.775),
+        ])
+        let changes = [
+            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(insulinSensitivitySchedule: mgdLISF)),
+            TherapySettingChange(date: daysAgo(30), settings: StoredSettings(insulinSensitivitySchedule: mmolISF)),
+        ]
+        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .insulinSensitivity)
+        XCTAssertNotNil(result)
+        XCTAssertEqual(result!.percentChange, 0, accuracy: 1.0,
+                       "Equivalent ISF in different units should yield a small percent change")
+    }
+
+    // MARK: - Canonical mg/dL Output From mmol/L Inputs
+    //
+    // The view layer (see file header in `TherapySettingHistoryFilter`) formats
+    // glucose-related representative values as mg/dL. These tests pin down that
+    // contract directly: an mmol/L-stored snapshot must surface a canonical
+    // mg/dL magnitude (e.g. ~70, not 3.9) from `extractRepresentativeValue`.
+
+    func testExtractRepresentativeValue_suspendThreshold_mmolLInput_returnsCanonicalMgdL() {
+        let settings = StoredSettings(suspendThreshold: GlucoseThreshold(unit: mmolL, value: 3.9))
+        let value = TherapySettingHistoryFilter.extractRepresentativeValue(from: settings, for: .suspendThreshold)
+        XCTAssertNotNil(value)
+        // 3.9 mmol/L ≈ 70.27 mg/dL — must surface the mg/dL magnitude, not the raw 3.9.
+        XCTAssertEqual(value!, 70.27, accuracy: 0.5,
+                       "mmol/L threshold must be canonicalized to mg/dL")
+    }
+
+    func testExtractRepresentativeValue_glucoseTargetRange_mmolLInput_returnsCanonicalMgdL() {
+        let schedule = GlucoseRangeSchedule(unit: mmolL, dailyItems: [
+            RepeatingScheduleValue(startTime: 0, value: DoubleRange(minValue: 5.0, maxValue: 6.1)),
+        ])
+        let settings = StoredSettings(glucoseTargetRangeSchedule: schedule)
+        let value = TherapySettingHistoryFilter.extractRepresentativeValue(from: settings, for: .glucoseTargetRange)
+        XCTAssertNotNil(value)
+        // 5.0–6.1 mmol/L ≈ 90.1–109.9 mg/dL → midpoint ≈ 100.
+        XCTAssertEqual(value!, 100.0, accuracy: 1.0,
+                       "mmol/L target range must be canonicalized to a mg/dL midpoint")
+    }
+
+    func testExtractRepresentativeValue_insulinSensitivity_mmolLInput_returnsCanonicalMgdLPerUnit() {
+        let schedule = InsulinSensitivitySchedule(unit: isfUnitMmol, dailyItems: [
+            RepeatingScheduleValue(startTime: 0, value: 2.775),
+        ])
+        let settings = StoredSettings(insulinSensitivitySchedule: schedule)
+        let value = TherapySettingHistoryFilter.extractRepresentativeValue(from: settings, for: .insulinSensitivity)
+        XCTAssertNotNil(value)
+        // 2.775 mmol/L/U ≈ 50 mg/dL/U.
+        XCTAssertEqual(value!, 50.0, accuracy: 1.0,
+                       "mmol/L/U ISF must be canonicalized to mg/dL/U")
     }
 }

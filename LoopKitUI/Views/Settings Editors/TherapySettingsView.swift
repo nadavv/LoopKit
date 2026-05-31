@@ -449,7 +449,7 @@ extension TherapySettingsView {
                 descriptiveText: therapySetting.descriptiveText(appName: appName),
                 destination: { dismiss in
                     EditorWithHistoryWrapper(
-                        showHistory: mode == .settings && viewModel.settingsProvider != nil,
+                        showHistory: mode == .settings && viewModel.settingsProvider != nil && therapySetting == .basalRate,
                         therapySetting: therapySetting,
                         settingsProvider: viewModel.settingsProvider,
                         editor: screen(for: therapySetting, dismiss: dismiss)

@@ -18,6 +18,15 @@ public protocol TherapySettingsViewModelDelegate: AnyObject {
     func pumpSupportedIncrements() -> PumpSupportedIncrements?
 }
 
+/// Asynchronously supplies the full list of `StoredSettings` snapshots used by the
+/// therapy-setting history UI and `TherapySettingHistoryFilter`.
+///
+/// The downstream filter (`TherapySettingHistoryFilter.filterToChanges`) is
+/// order-agnostic — it sorts internally before walking the snapshots — so
+/// implementations may return the array in any order without affecting correctness.
+/// However, callers should generally hand back the snapshots already sorted
+/// newest-first, both because that is how persistence layers naturally fetch them
+/// and because it lets the filter skip the defensive re-sort.
 public typealias SettingsHistoryProvider = () async throws -> [StoredSettings]
 
 public class TherapySettingsViewModel: ObservableObject {

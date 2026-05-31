@@ -26,6 +26,7 @@ public struct TherapySettingHistoryView: View {
 
     @State private var allSnapshots: [TherapySettingSnapshot] = []
     @State private var isLoading = true
+    @State private var currentIndex: Int = 0
     @State private var comparisonIndex: Int = 1
     @State private var trendAnalysis: TrendAnalysis?
 
@@ -35,12 +36,28 @@ public struct TherapySettingHistoryView: View {
     }
 
     private var currentSnapshot: TherapySettingSnapshot? {
-        allSnapshots.first
+        guard currentIndex < allSnapshots.count else { return nil }
+        return allSnapshots[currentIndex]
     }
 
     private var comparedSnapshot: TherapySettingSnapshot? {
         guard comparisonIndex < allSnapshots.count else { return nil }
         return allSnapshots[comparisonIndex]
+    }
+
+    // Setting `currentIndex` directly can leave `comparisonIndex` ≤ it, which
+    // breaks the "current is always above comparing" invariant. Route picker
+    // changes through this binding so comparing slides down when needed.
+    private var currentBinding: Binding<Int> {
+        Binding(
+            get: { currentIndex },
+            set: { newValue in
+                currentIndex = newValue
+                if comparisonIndex <= newValue {
+                    comparisonIndex = newValue + 1
+                }
+            }
+        )
     }
 
     public var body: some View {
@@ -167,9 +184,9 @@ public struct TherapySettingHistoryView: View {
         let settingName = therapySetting.title
         switch trend.direction {
         case .increasing:
-            return String(format: LocalizedString("Your %@ has been increasing over the past %d days.", comment: "Trend: increasing (1: setting name, 2: days)"), settingName, trend.spanDays)
+            return String(format: LocalizedString("Your %1$@ has been increasing over the past %2$d days.", comment: "Trend: increasing (%1$@: setting name, %2$d: days)"), settingName, trend.spanDays)
         case .decreasing:
-            return String(format: LocalizedString("Your %@ has been decreasing over the past %d days.", comment: "Trend: decreasing (1: setting name, 2: days)"), settingName, trend.spanDays)
+            return String(format: LocalizedString("Your %1$@ has been decreasing over the past %2$d days.", comment: "Trend: decreasing (%1$@: setting name, %2$d: days)"), settingName, trend.spanDays)
         case .stable:
             return String(format: LocalizedString("Your %@ has remained stable.", comment: "Trend: stable (1: setting name)"), settingName)
         case .fluctuating:
@@ -181,20 +198,38 @@ public struct TherapySettingHistoryView: View {
         let unit = valueUnitLabel
         switch trend.direction {
         case .stable:
-            return String(format: LocalizedString("Stayed near %@ %@ across %d changes.", comment: "Trend detail: stable (1: value, 2: unit, 3: changes)"), formatTrendValue(trend.newestValue), unit, trend.dataPoints)
+            return String(format: LocalizedString("Stayed near %1$@ %2$@ across %3$d changes.", comment: "Trend detail: stable (%1$@: value, %2$@: unit, %3$d: changes)"), formatTrendValue(trend.newestValue), unit, trend.dataPoints)
         default:
-            return String(format: LocalizedString("%@ %@ → %@ %@ (%+.0f%%) across %d changes.", comment: "Trend detail (1: old value, 2: unit, 3: new value, 4: unit, 5: percent, 6: count)"), formatTrendValue(trend.oldestValue), unit, formatTrendValue(trend.newestValue), unit, trend.percentChange, trend.dataPoints)
+            return String(format: LocalizedString("%1$@ %2$@ → %3$@ %4$@ (%5$+.0f%%) across %6$d changes.", comment: "Trend detail (%1$@: old value, %2$@: unit, %3$@: new value, %4$@: unit, %5$+.0f: percent, %6$d: count)"), formatTrendValue(trend.oldestValue), unit, formatTrendValue(trend.newestValue), unit, trend.percentChange, trend.dataPoints)
         }
     }
 
+    // The `value` argument here comes from `TrendAnalysis.oldestValue` /
+    // `newestValue`, which are produced by
+    // `TherapySettingHistoryFilter.extractRepresentativeValue`. See the
+    // canonical-units doc at the top of `TherapySettingHistoryFilter.swift`:
+    // glucose-related values are mg/dL and ISF is mg/dL/U here, regardless of
+    // how the underlying `StoredSettings` happened to be stored. Keep this
+    // formatter in sync with that contract.
     private func formatTrendValue(_ value: Double) -> String {
         switch therapySetting {
         case .basalRate:
             return String(format: "%.1f", value)
         case .suspendThreshold, .glucoseTargetRange:
+            // Canonical input: mg/dL. Convert for display when user prefers mmol/L.
             let glucoseUnit = displayGlucosePreference.unit
             if glucoseUnit == .millimolesPerLiter {
-                let mmol = HKQuantity(unit: HKUnit(from: "mg/dL"), doubleValue: value).doubleValue(for: .millimolesPerLiter)
+                let mmol = HKQuantity(unit: .milligramsPerDeciliter, doubleValue: value).doubleValue(for: .millimolesPerLiter)
+                return String(format: "%.1f", mmol)
+            }
+            return String(format: "%.0f", value)
+        case .insulinSensitivity:
+            // Canonical input: mg/dL/U. Convert to mmol/L/U for display when needed.
+            let glucoseUnit = displayGlucosePreference.unit
+            if glucoseUnit == .millimolesPerLiter {
+                let canonicalISFUnit = HKUnit.milligramsPerDeciliter.unitDivided(by: .internationalUnit())
+                let displayISFUnit = HKUnit.millimolesPerLiter.unitDivided(by: .internationalUnit())
+                let mmol = HKQuantity(unit: canonicalISFUnit, doubleValue: value).doubleValue(for: displayISFUnit)
                 return String(format: "%.1f", mmol)
             }
             return String(format: "%.0f", value)
@@ -229,25 +264,49 @@ public struct TherapySettingHistoryView: View {
     }
 
     private var comparisonHeader: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(LocalizedString("Compare Current With", comment: "Comparison section header"))
+        VStack(alignment: .leading, spacing: 8) {
+            Text(LocalizedString("Compare", comment: "Comparison section header"))
                 .font(.subheadline)
                 .fontWeight(.semibold)
 
             if allSnapshots.count > 2 {
-                Picker(LocalizedString("Compare with", comment: "Accessibility: comparison picker"), selection: $comparisonIndex) {
-                    ForEach(1..<allSnapshots.count, id: \.self) { index in
-                        Text(relativeDate(for: allSnapshots[index].date))
-                            .tag(index)
-                    }
+                HStack(alignment: .top, spacing: 16) {
+                    pickerColumn(
+                        label: LocalizedString("Current", comment: "Picker label: current snapshot"),
+                        binding: currentBinding,
+                        range: 0..<(allSnapshots.count - 1)
+                    )
+                    pickerColumn(
+                        label: LocalizedString("Comparing", comment: "Picker label: comparing snapshot"),
+                        binding: $comparisonIndex,
+                        range: (currentIndex + 1)..<allSnapshots.count
+                    )
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
-            } else if let compared = comparedSnapshot {
-                Text(relativeDate(for: compared.date))
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
+            } else if let current = currentSnapshot, let compared = comparedSnapshot {
+                HStack(spacing: 6) {
+                    Text(relativeDate(for: current.date))
+                    Text("→")
+                    Text(relativeDate(for: compared.date))
+                }
+                .font(.subheadline)
+                .foregroundColor(.secondary)
             }
+        }
+    }
+
+    private func pickerColumn(label: String, binding: Binding<Int>, range: Range<Int>) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Picker(label, selection: binding) {
+                ForEach(range, id: \.self) { index in
+                    Text(relativeDate(for: allSnapshots[index].date))
+                        .tag(index)
+                }
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
         }
     }
 
@@ -575,7 +634,7 @@ public struct TherapySettingHistoryView: View {
     private func comparisonColumnHeaders(pastDate: Date) -> some View {
         HStack {
             Spacer().frame(width: 70)
-            Text(LocalizedString("Now", comment: "Column header: current value"))
+            currentColumnHeaderText
                 .font(.caption)
                 .fontWeight(.semibold)
                 .foregroundColor(.accentColor)
@@ -592,6 +651,16 @@ public struct TherapySettingHistoryView: View {
                 .frame(width: 55, alignment: .trailing)
         }
         .padding(.bottom, 4)
+    }
+
+    private var currentColumnHeaderText: Text {
+        if currentIndex == 0 {
+            return Text(LocalizedString("Now", comment: "Column header: current value"))
+        }
+        if let currentDate = currentSnapshot?.date {
+            return Text(shortDate(currentDate))
+        }
+        return Text("")
     }
 
     private func scheduleComparisonRow(time: TimeInterval, currentValue: String?, pastValue: String?, delta: String) -> some View {
@@ -630,7 +699,7 @@ public struct TherapySettingHistoryView: View {
             .padding(.bottom, 10)
 
             ForEach(Array(allSnapshots.enumerated()), id: \.element.id) { index, snapshot in
-                let isCurrent = index == 0
+                let isCurrent = index == currentIndex
                 let isSelected = index == comparisonIndex
                 let isLast = index == allSnapshots.count - 1
 
@@ -691,8 +760,11 @@ public struct TherapySettingHistoryView: View {
                     .cornerRadius(10)
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        if !isCurrent {
-                            withAnimation(.easeInOut(duration: 0.2)) {
+                        guard !isCurrent, !isSelected else { return }
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            if index < currentIndex {
+                                currentIndex = index
+                            } else {
                                 comparisonIndex = index
                             }
                         }
@@ -701,10 +773,8 @@ public struct TherapySettingHistoryView: View {
                     .accessibilityLabel(isCurrent
                         ? LocalizedString("Current value", comment: "Accessibility: current entry")
                         : String(format: LocalizedString("Value from %@", comment: "Accessibility: past entry (1: date)"), relativeDate(for: snapshot.date)))
-                    .accessibilityHint(isCurrent
-                        ? ""
-                        : LocalizedString("Tap to compare with current value", comment: "Accessibility: tap to compare"))
-                    .accessibilityAddTraits(isCurrent ? [] : .isButton)
+                    .accessibilityHint(accessibilityHint(forIndex: index, isCurrent: isCurrent, isSelected: isSelected))
+                    .accessibilityAddTraits(isCurrent || isSelected ? [] : .isButton)
                 }
                 .padding(.bottom, isLast ? 0 : 2)
             }
@@ -739,7 +809,7 @@ public struct TherapySettingHistoryView: View {
                 let isfUnit = displayGlucosePreference.unit.unitDivided(by: .internationalUnit())
                 let converted = items.map { item -> String in
                     let val = unit.map { HKQuantity(unit: $0, doubleValue: item.value).doubleValue(for: isfUnit) } ?? item.value
-                    return formatGlucoseValueShort(val)
+                    return formatGlucoseValue(val)
                 }
                 Text(converted.joined(separator: " / ") + " /U")
                     .font(.caption)
@@ -794,6 +864,13 @@ public struct TherapySettingHistoryView: View {
         }
     }
 
+    private func accessibilityHint(forIndex index: Int, isCurrent: Bool, isSelected: Bool) -> String {
+        if isCurrent || isSelected { return "" }
+        return index < currentIndex
+            ? LocalizedString("Tap to set as current value", comment: "Accessibility: tap to set as current")
+            : LocalizedString("Tap to compare with current value", comment: "Accessibility: tap to compare")
+    }
+
     // MARK: - Data Loading
 
     private func loadHistory() async {
@@ -807,9 +884,8 @@ public struct TherapySettingHistoryView: View {
             let changes = TherapySettingHistoryFilter.filterToChanges(allSettings, for: therapySetting)
             allSnapshots = changes.map { TherapySettingSnapshot(date: $0.date, settings: $0.settings) }
             trendAnalysis = TherapySettingHistoryFilter.analyzeTrend(changes, for: therapySetting)
-            if allSnapshots.count > 1 {
-                comparisonIndex = 1
-            }
+            currentIndex = 0
+            comparisonIndex = allSnapshots.count > 1 ? 1 : 0
         } catch {
             allSnapshots = []
         }
@@ -873,10 +949,6 @@ public struct TherapySettingHistoryView: View {
         return String(format: "%.0f", value)
     }
 
-    private func formatGlucoseValueShort(_ value: Double) -> String {
-        formatGlucoseValue(value)
-    }
-
     private func formatDoubleRange(_ range: DoubleRange) -> String {
         if displayGlucosePreference.unit == .millimolesPerLiter {
             return String(format: "%.1f–%.1f", range.minValue, range.maxValue)
@@ -905,7 +977,13 @@ public struct TherapySettingHistoryView: View {
 
     private static let timeOfDayFormatter: DateFormatter = {
         let f = DateFormatter()
-        f.dateFormat = "h:mm a"
+        f.timeStyle = .short
+        return f
+    }()
+
+    private static let shortDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .short
         return f
     }()
 
@@ -915,78 +993,21 @@ public struct TherapySettingHistoryView: View {
     }
 
     private func shortDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMM d"
-        return formatter.string(from: date)
+        Self.shortDateFormatter.string(from: date)
     }
 }
 
 // MARK: - Relative Date Formatting
 
-private func relativeDate(for date: Date) -> String {
-    let cal = Calendar.current
-    let now = Date()
-    let days = cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: now)).day ?? 0
+private let relativeDateFormatter: RelativeDateTimeFormatter = {
+    let f = RelativeDateTimeFormatter()
+    f.unitsStyle = .full
+    f.dateTimeStyle = .named
+    return f
+}()
 
-    if days == 0 {
-        return LocalizedString("Today", comment: "Relative date: today")
-    } else if days == 1 {
-        return LocalizedString("Yesterday", comment: "Relative date: yesterday")
-    } else if days < 7 {
-        return String(format: LocalizedString("%d days ago", comment: "Relative date: days ago (1: count)"), days)
-    } else if days < 14 {
-        return LocalizedString("1 week ago", comment: "Relative date: 1 week ago")
-    } else if days < 60 {
-        let weeks = days / 7
-        return String(format: LocalizedString("%d weeks ago", comment: "Relative date: weeks ago (1: count)"), weeks)
-    } else {
-        let months = cal.dateComponents([.month], from: date, to: now).month ?? 0
-        if months == 1 {
-            return LocalizedString("1 month ago", comment: "Relative date: 1 month ago")
-        }
-        return String(format: LocalizedString("%d months ago", comment: "Relative date: months ago (1: count)"), months)
-    }
-}
-
-// MARK: - Mini Step Chart
-
-struct ScheduleMiniChart: View {
-    let items: [(TimeInterval, Double)]
-    let color: Color
-
-    var body: some View {
-        GeometryReader { geo in
-            let width = geo.size.width
-            let height = geo.size.height
-            let maxTime: TimeInterval = 86400
-
-            let values = items.map(\.1)
-            let minVal = (values.min() ?? 0) * 0.9
-            let maxVal = (values.max() ?? 1) * 1.1
-            let valRange = max(maxVal - minVal, 0.001)
-
-            Path { path in
-                guard !items.isEmpty else { return }
-
-                for (index, item) in items.enumerated() {
-                    let x = CGFloat(item.0 / maxTime) * width
-                    let nextX: CGFloat = index + 1 < items.count
-                        ? CGFloat(items[index + 1].0 / maxTime) * width
-                        : width
-                    let y = height - CGFloat((item.1 - minVal) / valRange) * height
-
-                    if index == 0 {
-                        path.move(to: CGPoint(x: x, y: y))
-                    } else {
-                        path.addLine(to: CGPoint(x: x, y: y))
-                    }
-                    path.addLine(to: CGPoint(x: nextX, y: y))
-                }
-            }
-            .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-        }
-        .accessibilityHidden(true)
-    }
+private func relativeDate(for date: Date, now: Date = Date()) -> String {
+    return relativeDateFormatter.localizedString(for: date, relativeTo: now)
 }
 
 // MARK: - Previews
@@ -1001,6 +1022,11 @@ struct TherapySettingHistoryView_Previews: PreviewProvider {
         Calendar.current.date(byAdding: .day, value: -n, to: Date())!
     }
 
+    // NOTE: A near-identical fixture generator exists for the runtime simulator path in
+    // Loop/View Controllers/StatusTableViewController.swift (`simulatedSettingsHistory()`).
+    // They intentionally diverge (count, cadence, fields populated) — this one is preview-only;
+    // the other is the production-realistic simulator fixture. Keep them in sync in spirit:
+    // changes to the StoredSettings shape likely need to land in both.
     static func generateLongHistory() -> [StoredSettings] {
         var settings: [StoredSettings] = []
         for i in 0..<25 {
