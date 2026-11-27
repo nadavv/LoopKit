@@ -37,6 +37,9 @@
 		1D1FCE2724BE4DE2000300A8 /* CorrectionRangeOverrides.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D1FCE2624BE4DE2000300A8 /* CorrectionRangeOverrides.swift */; };
 		1D1FCE2924BE4F11000300A8 /* TherapySetting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D1FCE2824BE4F11000300A8 /* TherapySetting.swift */; };
 		C76403F87E9F53E2C9FFA007 /* TherapySettingHistoryFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6323C46A8F7693E56A2AD5F8 /* TherapySettingHistoryFilter.swift */; };
+		876995CCA81B86D8280873EA /* TherapyScheduleDiff.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76E94BBE64DF9D5790B824EC /* TherapyScheduleDiff.swift */; };
+		EA0C35A4FCFFD4CF33F41C7A /* TherapySettingsHistorySimulation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D360B7DCB00FA997D843F94 /* TherapySettingsHistorySimulation.swift */; };
+		D9D4523F8925730724CEE393 /* TherapySettingsHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20601E1482621083A5D38EC /* TherapySettingsHistoryStore.swift */; };
 		1D1FCE2B24BE704A000300A8 /* TherapySetting+Settings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D1FCE2A24BE704A000300A8 /* TherapySetting+Settings.swift */; };
 		1D24A8D524C896E100AB8DB9 /* Prescription.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D24A8D424C896E100AB8DB9 /* Prescription.swift */; };
 		1D25C22E246A2A1A00E87FA0 /* critical.caf in Resources */ = {isa = PBXBuildFile; fileRef = 1D25C22D246A2A1A00E87FA0 /* critical.caf */; };
@@ -307,6 +310,7 @@
 		43FB60E920DCBE64002B996B /* PumpManagerStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43FB60E820DCBE64002B996B /* PumpManagerStatus.swift */; };
 		43FB610720DDF19B002B996B /* PumpManagerError.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43FB610620DDF19B002B996B /* PumpManagerError.swift */; };
 		1222238CCD1D2149036D6651 /* TherapySettingHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D16140583C0346C5BE2D9B96 /* TherapySettingHistoryView.swift */; };
+		3CD416BA5915583E2C736929 /* TherapySettingsHistoryListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4DA9420A96F48BB1D179DFB /* TherapySettingsHistoryListView.swift */; };
 		8907E35921A9D0EC00335852 /* GlucoseEntryTableViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8907E35821A9D0EC00335852 /* GlucoseEntryTableViewController.swift */; };
 		89186C0524BEC9CA0003D0F3 /* SegmentedControlTableViewCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89186C0424BEC9CA0003D0F3 /* SegmentedControlTableViewCell.swift */; };
 		89186C0724BF7FC70003D0F3 /* Guardrail+UI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89186C0624BF7FC70003D0F3 /* Guardrail+UI.swift */; };
@@ -513,6 +517,8 @@
 		A971C89F23C68B030099BEFC /* GlucoseStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A971C89E23C68B030099BEFC /* GlucoseStoreTests.swift */; };
 		A971C8A223C6B17D0099BEFC /* SettingsStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A971C8A123C6B17D0099BEFC /* SettingsStoreTests.swift */; };
 		C8E4E6A94A9FA76E5ABF3A2A /* TherapySettingHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEB674AA4DB3CA34C17F48ED /* TherapySettingHistoryTests.swift */; };
+		4219CB4E25F8AACEC3D1EDB6 /* TherapySettingsHistoryStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB6CB991F18D0A772B1FEFAB /* TherapySettingsHistoryStoreTests.swift */; };
+		799CB5A76144B50D477CC3E3 /* TherapyScheduleDiffTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A876306F96C313C1D3F94B45 /* TherapyScheduleDiffTests.swift */; };
 		A971C8A423C6B1890099BEFC /* DosingDecisionStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A971C8A323C6B1890099BEFC /* DosingDecisionStoreTests.swift */; };
 		A985464B251442010099C1A6 /* OutputStreamTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A985464A251442010099C1A6 /* OutputStreamTests.swift */; };
 		A985464F251449FE0099C1A6 /* NotificationSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A985464E251449FE0099C1A6 /* NotificationSettings.swift */; };
@@ -1121,6 +1127,9 @@
 		1D1FCE2624BE4DE2000300A8 /* CorrectionRangeOverrides.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CorrectionRangeOverrides.swift; sourceTree = "<group>"; };
 		1D1FCE2824BE4F11000300A8 /* TherapySetting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TherapySetting.swift; sourceTree = "<group>"; };
 		6323C46A8F7693E56A2AD5F8 /* TherapySettingHistoryFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TherapySettingHistoryFilter.swift; sourceTree = "<group>"; };
+		76E94BBE64DF9D5790B824EC /* TherapyScheduleDiff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TherapyScheduleDiff.swift; sourceTree = "<group>"; };
+		9D360B7DCB00FA997D843F94 /* TherapySettingsHistorySimulation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TherapySettingsHistorySimulation.swift; sourceTree = "<group>"; };
+		D20601E1482621083A5D38EC /* TherapySettingsHistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TherapySettingsHistoryStore.swift; sourceTree = "<group>"; };
 		1D1FCE2A24BE704A000300A8 /* TherapySetting+Settings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TherapySetting+Settings.swift"; sourceTree = "<group>"; };
 		1D24A8D424C896E100AB8DB9 /* Prescription.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Prescription.swift; sourceTree = "<group>"; };
 		1D25C22D246A2A1A00E87FA0 /* critical.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = critical.caf; sourceTree = "<group>"; };
@@ -1384,6 +1393,7 @@
 		43FB60E820DCBE64002B996B /* PumpManagerStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PumpManagerStatus.swift; sourceTree = "<group>"; };
 		43FB610620DDF19B002B996B /* PumpManagerError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PumpManagerError.swift; sourceTree = "<group>"; };
 		D16140583C0346C5BE2D9B96 /* TherapySettingHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TherapySettingHistoryView.swift; sourceTree = "<group>"; };
+		B4DA9420A96F48BB1D179DFB /* TherapySettingsHistoryListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TherapySettingsHistoryListView.swift; sourceTree = "<group>"; };
 		8907E35821A9D0EC00335852 /* GlucoseEntryTableViewController.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = GlucoseEntryTableViewController.swift; sourceTree = "<group>"; };
 		8907E35A21A9D1B200335852 /* SineCurveParametersTableViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SineCurveParametersTableViewController.swift; sourceTree = "<group>"; };
 		89186C0424BEC9CA0003D0F3 /* SegmentedControlTableViewCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentedControlTableViewCell.swift; sourceTree = "<group>"; };
@@ -1566,6 +1576,8 @@
 		A971C89E23C68B030099BEFC /* GlucoseStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlucoseStoreTests.swift; sourceTree = "<group>"; };
 		A971C8A123C6B17D0099BEFC /* SettingsStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsStoreTests.swift; sourceTree = "<group>"; };
 		EEB674AA4DB3CA34C17F48ED /* TherapySettingHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TherapySettingHistoryTests.swift; sourceTree = "<group>"; };
+		BB6CB991F18D0A772B1FEFAB /* TherapySettingsHistoryStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TherapySettingsHistoryStoreTests.swift; sourceTree = "<group>"; };
+		A876306F96C313C1D3F94B45 /* TherapyScheduleDiffTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TherapyScheduleDiffTests.swift; sourceTree = "<group>"; };
 		A971C8A323C6B1890099BEFC /* DosingDecisionStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DosingDecisionStoreTests.swift; sourceTree = "<group>"; };
 		A985464A251442010099C1A6 /* OutputStreamTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutputStreamTests.swift; sourceTree = "<group>"; };
 		A985464E251449FE0099C1A6 /* NotificationSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationSettings.swift; sourceTree = "<group>"; };
@@ -2496,6 +2508,9 @@
 				89AE2224228BC54C00BDFD85 /* TemporaryScheduleOverrideSettings.swift */,
 				1D1FCE2824BE4F11000300A8 /* TherapySetting.swift */,
 				6323C46A8F7693E56A2AD5F8 /* TherapySettingHistoryFilter.swift */,
+				76E94BBE64DF9D5790B824EC /* TherapyScheduleDiff.swift */,
+				9D360B7DCB00FA997D843F94 /* TherapySettingsHistorySimulation.swift */,
+				D20601E1482621083A5D38EC /* TherapySettingsHistoryStore.swift */,
 				E9086B3824B3CB4B0062F5C8 /* TherapySettings.swift */,
 				C1ABE38D2245CFCD00570E82 /* UnfairLock.swift */,
 				1D63DEA226E94FDF00F46FA5 /* VersionUpdate.swift */,
@@ -2557,6 +2572,8 @@
 				A99C73782339ACDC00C80963 /* ServiceTests.swift */,
 				A971C8A123C6B17D0099BEFC /* SettingsStoreTests.swift */,
 				EEB674AA4DB3CA34C17F48ED /* TherapySettingHistoryTests.swift */,
+				BB6CB991F18D0A772B1FEFAB /* TherapySettingsHistoryStoreTests.swift */,
+				A876306F96C313C1D3F94B45 /* TherapyScheduleDiffTests.swift */,
 				A963B277252CE2510062AA12 /* StoredCarbEntryTests.swift */,
 				A9E068102534D87800BDAB59 /* StoredGlucoseSampleTests.swift */,
 				A99C7372233990D400C80963 /* TempBasalRecommendationTests.swift */,
@@ -3213,6 +3230,7 @@
 				1D1FCE2A24BE704A000300A8 /* TherapySetting+Settings.swift */,
 				1D1A019D24B678BF0077D86E /* TherapySettingsView.swift */,
 				D16140583C0346C5BE2D9B96 /* TherapySettingHistoryView.swift */,
+				B4DA9420A96F48BB1D179DFB /* TherapySettingsHistoryListView.swift */,
 			);
 			path = "Settings Editors";
 			sourceTree = "<group>";
@@ -4068,6 +4086,7 @@
 				1452F4B22A8521CD00F8B9E4 /* TextFieldRow.swift in Sources */,
 				1D1A019E24B678BF0077D86E /* TherapySettingsView.swift in Sources */,
 				1222238CCD1D2149036D6651 /* TherapySettingHistoryView.swift in Sources */,
+				3CD416BA5915583E2C736929 /* TherapySettingsHistoryListView.swift in Sources */,
 				E93C86A024C8F6E00073089B /* InsulinModelSelection.swift in Sources */,
 				895FE09122011F4800FCF18A /* AddEditOverrideTableViewController.swift in Sources */,
 				C1E4B305242E98E900E70CCB /* ProgressView.swift in Sources */,
@@ -4299,6 +4318,9 @@
 				1D1FCE2724BE4DE2000300A8 /* CorrectionRangeOverrides.swift in Sources */,
 				1D1FCE2924BE4F11000300A8 /* TherapySetting.swift in Sources */,
 				C76403F87E9F53E2C9FFA007 /* TherapySettingHistoryFilter.swift in Sources */,
+				876995CCA81B86D8280873EA /* TherapyScheduleDiff.swift in Sources */,
+				EA0C35A4FCFFD4CF33F41C7A /* TherapySettingsHistorySimulation.swift in Sources */,
+				D9D4523F8925730724CEE393 /* TherapySettingsHistoryStore.swift in Sources */,
 				4352A73C20DECF0700CAC200 /* CGMManager.swift in Sources */,
 				4353D16F203D104F007B4ECD /* CarbStoreError.swift in Sources */,
 				43AF1FB21C926CDD00EA2F3D /* HKQuantity.swift in Sources */,
@@ -4352,6 +4374,8 @@
 				A985464B251442010099C1A6 /* OutputStreamTests.swift in Sources */,
 				A971C8A223C6B17D0099BEFC /* SettingsStoreTests.swift in Sources */,
 				C8E4E6A94A9FA76E5ABF3A2A /* TherapySettingHistoryTests.swift in Sources */,
+				4219CB4E25F8AACEC3D1EDB6 /* TherapySettingsHistoryStoreTests.swift in Sources */,
+				799CB5A76144B50D477CC3E3 /* TherapyScheduleDiffTests.swift in Sources */,
 				C16BC0B72A5FAB6F00BDC713 /* DoseMathTests.swift in Sources */,
 				F2C000000000000000000001 /* DisplayGlucosePreferenceTests.swift in Sources */,
 				C1E7035D24FFFA5C00DAB534 /* CollectionTests.swift in Sources */,

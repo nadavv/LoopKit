@@ -9,253 +9,96 @@ import SwiftUI
 import LoopKit
 import HealthKit
 
-// MARK: - Data Model
-
-struct TherapySettingSnapshot: Identifiable {
-    let id = UUID()
-    let date: Date
-    let settings: StoredSettings
-}
-
-// MARK: - Main History View
-
+/// Read-only history of one therapy setting: a two-way comparison between any two
+/// recorded values and a timeline of every recorded value.
+///
+/// Entries are numbered oldest = #1 so numbers stay stable as new changes are added,
+/// and so entries with the same relative date ("2 months ago") can be told apart.
+/// Entry #N with index 0 is the setting's current value ("Now").
 public struct TherapySettingHistoryView: View {
     let therapySetting: TherapySetting
-    let settingsProvider: SettingsHistoryProvider?
+    let changes: [TherapySettingChange]
     @EnvironmentObject private var displayGlucosePreference: DisplayGlucosePreference
 
-    @State private var allSnapshots: [TherapySettingSnapshot] = []
-    @State private var isLoading = true
-    @State private var currentIndex: Int = 0
-    @State private var comparisonIndex: Int = 1
-    @State private var trendAnalysis: TrendAnalysis?
+    /// Index of the newer entry being compared (0 = Now).
+    @State private var newerIndex: Int = 0
+    /// Index of the older entry being compared; always greater than `newerIndex`.
+    @State private var olderIndex: Int = 1
 
-    public init(therapySetting: TherapySetting, settingsProvider: SettingsHistoryProvider?) {
+    /// - Parameter changes: The setting's distinct values, newest-first, as produced by
+    ///   `TherapySettingHistoryFilter.filterToChanges`.
+    public init(therapySetting: TherapySetting, changes: [TherapySettingChange]) {
         self.therapySetting = therapySetting
-        self.settingsProvider = settingsProvider
-    }
-
-    private var currentSnapshot: TherapySettingSnapshot? {
-        guard currentIndex < allSnapshots.count else { return nil }
-        return allSnapshots[currentIndex]
-    }
-
-    private var comparedSnapshot: TherapySettingSnapshot? {
-        guard comparisonIndex < allSnapshots.count else { return nil }
-        return allSnapshots[comparisonIndex]
-    }
-
-    // Setting `currentIndex` directly can leave `comparisonIndex` ≤ it, which
-    // breaks the "current is always above comparing" invariant. Route picker
-    // changes through this binding so comparing slides down when needed.
-    private var currentBinding: Binding<Int> {
-        Binding(
-            get: { currentIndex },
-            set: { newValue in
-                currentIndex = newValue
-                if comparisonIndex <= newValue {
-                    comparisonIndex = newValue + 1
-                }
-            }
-        )
+        self.changes = changes
     }
 
     public var body: some View {
-        Group {
-            if isLoading {
-                loadingView
-            } else if allSnapshots.isEmpty {
-                emptyView
-            } else {
-                historyContent
-            }
-        }
-        .task { await loadHistory() }
-    }
-
-    // MARK: States
-
-    private var loadingView: some View {
-        VStack(spacing: 12) {
-            Spacer()
-            SwiftUI.ProgressView()
-                .scaleEffect(1.3)
-            Text(LocalizedString("Loading history…", comment: "Loading indicator for therapy setting history"))
-                .font(.body)
-                .foregroundColor(.secondary)
-            Spacer()
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(LocalizedString("Loading setting history", comment: "Accessibility label for loading state"))
-    }
-
-    private var emptyView: some View {
-        VStack(spacing: 16) {
-            Spacer()
-            Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 56))
-                .foregroundColor(.secondary)
-                .accessibilityHidden(true)
-            Text(LocalizedString("No Changes Recorded", comment: "Title when no therapy setting history exists"))
-                .font(.title3)
-                .fontWeight(.semibold)
-            Text(String(format: LocalizedString("When you change your %@, previous values will be saved here so you can review your history.", comment: "Subtitle when no therapy setting history exists (1: setting name)"), therapySetting.title))
-                .font(.body)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-            Spacer()
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    // MARK: Content
-
-    private var historyContent: some View {
         ScrollView {
             VStack(spacing: 16) {
-                if let trend = trendAnalysis, allSnapshots.count > 2 {
-                    trendInsightBanner(trend)
-                }
-
-                if allSnapshots.count > 1 {
+                if changes.count > 1 {
                     comparisonSection
+                } else {
+                    singleEntryNote
                 }
-
                 timelineSection
             }
             .padding(.horizontal)
             .padding(.vertical, 12)
         }
+        .background(Color(.systemGroupedBackground).edgesIgnoringSafeArea(.all))
+        .navigationTitle(therapySetting.title)
+        .navigationBarTitleDisplayMode(.inline)
     }
 
-    // MARK: - Trend Insights
+    // MARK: - Entry labels
 
-    private func trendInsightBanner(_ trend: TrendAnalysis) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label {
-                Text(LocalizedString("Insight", comment: "Trend insight banner title"))
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-            } icon: {
-                Image(systemName: trendIcon(trend.direction))
-                    .foregroundColor(trendColor(trend.direction))
-            }
-
-            Text(trendDescription(trend))
-                .font(.subheadline)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Text(trendDetail(trend))
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(trendColor(trend.direction).opacity(0.08))
-        .cornerRadius(12)
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(trendColor(trend.direction).opacity(0.2), lineWidth: 1)
-        )
-        .accessibilityElement(children: .combine)
+    private func entryTag(_ index: Int) -> String {
+        "#\(changes.count - index)"
     }
 
-    private func trendIcon(_ direction: TrendDirection) -> String {
-        switch direction {
-        case .increasing: return "arrow.up.right"
-        case .decreasing: return "arrow.down.right"
-        case .stable: return "equal.circle"
-        case .fluctuating: return "arrow.up.arrow.down"
-        }
+    private func entryDate(_ index: Int) -> String {
+        let change = changes[index]
+        let relative = relativeDate(for: change.date)
+        return change.isEarliestKnown
+            ? String(format: LocalizedString("on or before %@", comment: "Date of a history entry whose real start date is unknown (1: date)"), relative)
+            : relative
     }
 
-    private func trendColor(_ direction: TrendDirection) -> Color {
-        switch direction {
-        case .increasing: return .orange
-        case .decreasing: return .blue
-        case .stable: return .green
-        case .fluctuating: return .purple
-        }
+    private func entryLabel(_ index: Int) -> String {
+        "\(entryTag(index)) · \(entryDate(index))"
     }
 
-    private func trendDescription(_ trend: TrendAnalysis) -> String {
-        let settingName = therapySetting.title
-        switch trend.direction {
-        case .increasing:
-            return String(format: LocalizedString("Your %1$@ has been increasing over the past %2$d days.", comment: "Trend: increasing (%1$@: setting name, %2$d: days)"), settingName, trend.spanDays)
-        case .decreasing:
-            return String(format: LocalizedString("Your %1$@ has been decreasing over the past %2$d days.", comment: "Trend: decreasing (%1$@: setting name, %2$d: days)"), settingName, trend.spanDays)
-        case .stable:
-            return String(format: LocalizedString("Your %@ has remained stable.", comment: "Trend: stable (1: setting name)"), settingName)
-        case .fluctuating:
-            return String(format: LocalizedString("Your %@ has been fluctuating without a clear trend.", comment: "Trend: fluctuating (1: setting name)"), settingName)
-        }
+    // MARK: - Single entry
+
+    private var singleEntryNote: some View {
+        Text(LocalizedString("No earlier values recorded yet. When you change this setting, its previous value will appear here so you can compare.", comment: "Shown in therapy setting history when only one value has been recorded"))
+            .font(.subheadline)
+            .foregroundColor(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(Color(.secondarySystemGroupedBackground))
+            .cornerRadius(12)
     }
 
-    private func trendDetail(_ trend: TrendAnalysis) -> String {
-        let unit = valueUnitLabel
-        switch trend.direction {
-        case .stable:
-            return String(format: LocalizedString("Stayed near %1$@ %2$@ across %3$d changes.", comment: "Trend detail: stable (%1$@: value, %2$@: unit, %3$d: changes)"), formatTrendValue(trend.newestValue), unit, trend.dataPoints)
-        default:
-            return String(format: LocalizedString("%1$@ %2$@ → %3$@ %4$@ (%5$+.0f%%) across %6$d changes.", comment: "Trend detail (%1$@: old value, %2$@: unit, %3$@: new value, %4$@: unit, %5$+.0f: percent, %6$d: count)"), formatTrendValue(trend.oldestValue), unit, formatTrendValue(trend.newestValue), unit, trend.percentChange, trend.dataPoints)
-        }
-    }
-
-    // The `value` argument here comes from `TrendAnalysis.oldestValue` /
-    // `newestValue`, which are produced by
-    // `TherapySettingHistoryFilter.extractRepresentativeValue`. See the
-    // canonical-units doc at the top of `TherapySettingHistoryFilter.swift`:
-    // glucose-related values are mg/dL and ISF is mg/dL/U here, regardless of
-    // how the underlying `StoredSettings` happened to be stored. Keep this
-    // formatter in sync with that contract.
-    private func formatTrendValue(_ value: Double) -> String {
-        switch therapySetting {
-        case .basalRate:
-            return String(format: "%.1f", value)
-        case .suspendThreshold, .glucoseTargetRange:
-            // Canonical input: mg/dL. Convert for display when user prefers mmol/L.
-            let glucoseUnit = displayGlucosePreference.unit
-            if glucoseUnit == .millimolesPerLiter {
-                let mmol = HKQuantity(unit: .milligramsPerDeciliter, doubleValue: value).doubleValue(for: .millimolesPerLiter)
-                return String(format: "%.1f", mmol)
-            }
-            return String(format: "%.0f", value)
-        case .insulinSensitivity:
-            // Canonical input: mg/dL/U. Convert to mmol/L/U for display when needed.
-            let glucoseUnit = displayGlucosePreference.unit
-            if glucoseUnit == .millimolesPerLiter {
-                let canonicalISFUnit = HKUnit.milligramsPerDeciliter.unitDivided(by: .internationalUnit())
-                let displayISFUnit = HKUnit.millimolesPerLiter.unitDivided(by: .internationalUnit())
-                let mmol = HKQuantity(unit: canonicalISFUnit, doubleValue: value).doubleValue(for: displayISFUnit)
-                return String(format: "%.1f", mmol)
-            }
-            return String(format: "%.0f", value)
-        default:
-            return String(format: "%.1f", value)
-        }
-    }
-
-    private var valueUnitLabel: String {
-        switch therapySetting {
-        case .basalRate: return "U/day"
-        case .carbRatio: return "g/U"
-        case .insulinSensitivity:
-            return displayGlucosePreference.unit == .millimolesPerLiter ? "mmol/L/U" : "mg/dL/U"
-        case .glucoseTargetRange, .suspendThreshold:
-            return displayGlucosePreference.unit == .millimolesPerLiter ? "mmol/L" : "mg/dL"
-        case .deliveryLimits: return "U/hr"
-        default: return ""
-        }
-    }
-
-    // MARK: - Comparison Section
+    // MARK: - Comparison
 
     private var comparisonSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            comparisonHeader
+        VStack(alignment: .leading, spacing: 12) {
+            Text(LocalizedString("Compare", comment: "Comparison section header"))
+                .font(.subheadline)
+                .fontWeight(.semibold)
+
+            HStack(alignment: .top, spacing: 10) {
+                entryChip(label: LocalizedString("Newer", comment: "Compare chip: the newer of the two compared entries"),
+                          color: .accentColor,
+                          selection: newerBinding,
+                          range: 0..<(changes.count - 1))
+                entryChip(label: LocalizedString("Older", comment: "Compare chip: the older of the two compared entries"),
+                          color: .orange,
+                          selection: $olderIndex,
+                          range: (newerIndex + 1)..<changes.count)
+            }
+
             comparisonTable
         }
         .padding(14)
@@ -263,843 +106,618 @@ public struct TherapySettingHistoryView: View {
         .cornerRadius(12)
     }
 
-    private var comparisonHeader: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(LocalizedString("Compare", comment: "Comparison section header"))
-                .font(.subheadline)
-                .fontWeight(.semibold)
-
-            if allSnapshots.count > 2 {
-                HStack(alignment: .top, spacing: 16) {
-                    pickerColumn(
-                        label: LocalizedString("Current", comment: "Picker label: current snapshot"),
-                        binding: currentBinding,
-                        range: 0..<(allSnapshots.count - 1)
-                    )
-                    pickerColumn(
-                        label: LocalizedString("Comparing", comment: "Picker label: comparing snapshot"),
-                        binding: $comparisonIndex,
-                        range: (currentIndex + 1)..<allSnapshots.count
-                    )
+    // Choosing a newer entry at or below the older one slides the older entry down,
+    // keeping newer above older.
+    private var newerBinding: Binding<Int> {
+        Binding(
+            get: { newerIndex },
+            set: { newValue in
+                newerIndex = newValue
+                if olderIndex <= newValue {
+                    olderIndex = newValue + 1
                 }
-            } else if let current = currentSnapshot, let compared = comparedSnapshot {
-                HStack(spacing: 6) {
-                    Text(relativeDate(for: current.date))
-                    Text("→")
-                    Text(relativeDate(for: compared.date))
-                }
-                .font(.subheadline)
-                .foregroundColor(.secondary)
             }
-        }
+        )
     }
 
-    private func pickerColumn(label: String, binding: Binding<Int>, range: Range<Int>) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.caption)
-                .foregroundColor(.secondary)
-            Picker(label, selection: binding) {
+    /// A compact two-line chip; tapping it opens a menu of all selectable entries.
+    private func entryChip(label: String, color: Color, selection: Binding<Int>, range: Range<Int>) -> some View {
+        Menu {
+            Picker(label, selection: selection) {
                 ForEach(range, id: \.self) { index in
-                    Text(relativeDate(for: allSnapshots[index].date))
+                    Text("\(entryLabel(index)) (\(shortDate(changes[index].date)))")
                         .tag(index)
                 }
             }
-            .pickerStyle(.menu)
-            .labelsHidden()
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label)
+                    .font(.caption2)
+                    .fontWeight(.semibold)
+                    .foregroundColor(color)
+                HStack(spacing: 4) {
+                    Text(entryTag(selection.wrappedValue))
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundColor(.primary)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+                Text("\(entryDate(selection.wrappedValue)) · \(shortDate(changes[selection.wrappedValue].date))")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(color.opacity(0.1))
+            .cornerRadius(10)
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(color.opacity(0.35), lineWidth: 1))
         }
+        .accessibilityLabel(String(format: LocalizedString("%1$@ entry: %2$@", comment: "Accessibility: compare chip (1: Newer/Older, 2: entry label)"), label, entryLabel(selection.wrappedValue)))
+        .accessibilityHint(LocalizedString("Choose a different entry to compare", comment: "Accessibility hint for compare chip"))
+    }
+
+    private var newerColumnTitle: String {
+        newerIndex == 0 ? LocalizedString("Now", comment: "Column header: current value") : entryTag(newerIndex)
+    }
+
+    private var olderColumnTitle: String {
+        entryTag(olderIndex)
     }
 
     @ViewBuilder
     private var comparisonTable: some View {
-        if let current = currentSnapshot, let compared = comparedSnapshot {
+        let newer = changes[newerIndex].settings
+        let older = changes[olderIndex].settings
+        VStack(spacing: 0) {
+            columnHeaders
             switch therapySetting {
             case .basalRate:
-                basalComparisonTable(current: current.settings, past: compared.settings, pastDate: compared.date)
+                basalRows(newer: newer, older: older)
             case .carbRatio:
-                scheduleComparisonTable(
-                    currentItems: current.settings.carbRatioSchedule?.items,
-                    pastItems: compared.settings.carbRatioSchedule?.items,
-                    pastDate: compared.date,
-                    formatValue: { String(format: "%.1f", $0) },
-                    unitLabel: "g/U"
-                )
+                scheduleRows(newer: newer.carbRatioSchedule.map { ($0.items, $0.unit) },
+                             older: older.carbRatioSchedule.map { ($0.items, $0.unit) },
+                             displayUnit: .gram(),
+                             format: { formatNumber($0, maxFractionDigits: 1) })
             case .insulinSensitivity:
-                isfComparisonTable(current: current.settings, past: compared.settings, pastDate: compared.date)
+                scheduleRows(newer: newer.insulinSensitivitySchedule.map { ($0.items, $0.unit) },
+                             older: older.insulinSensitivitySchedule.map { ($0.items, $0.unit) },
+                             displayUnit: displayGlucosePreference.unit.unitDivided(by: .internationalUnit()),
+                             format: formatGlucose)
             case .glucoseTargetRange:
-                correctionRangeComparisonTable(current: current.settings, past: compared.settings, pastDate: compared.date)
+                correctionRangeRows(newer: newer, older: older)
             case .suspendThreshold:
-                scalarComparisonTable(current: current.settings, past: compared.settings, pastDate: compared.date)
+                singleValueRow(title: LocalizedString("Suspend At", comment: "Suspend threshold row label"),
+                               newer: newer.suspendThreshold.flatMap { convert($0.value, from: $0.unit, to: displayGlucosePreference.unit) },
+                               older: older.suspendThreshold.flatMap { convert($0.value, from: $0.unit, to: displayGlucosePreference.unit) },
+                               format: formatGlucose)
             case .deliveryLimits:
-                deliveryLimitsComparisonTable(current: current.settings, past: compared.settings, pastDate: compared.date)
+                singleValueRow(title: LocalizedString("Max Basal", comment: "Max basal rate row label"),
+                               newer: newer.maximumBasalRatePerHour,
+                               older: older.maximumBasalRatePerHour,
+                               format: formatInsulinRate)
+                singleValueRow(title: LocalizedString("Max Bolus", comment: "Max bolus row label"),
+                               newer: newer.maximumBolus,
+                               older: older.maximumBolus,
+                               format: { formatNumber($0, maxFractionDigits: 2) })
             case .insulinModel:
-                insulinModelComparison(current: current.settings, past: compared.settings, pastDate: compared.date)
+                textRow(title: LocalizedString("Model", comment: "Insulin model row label"),
+                        newer: newer.defaultRapidActingModel.map { displayName(for: $0.modelType) },
+                        older: older.defaultRapidActingModel.map { displayName(for: $0.modelType) })
             case .preMealCorrectionRangeOverride, .workoutCorrectionRangeOverride:
-                overrideRangeComparison(current: current.settings, past: compared.settings, pastDate: compared.date)
+                let isPreMeal = therapySetting == .preMealCorrectionRangeOverride
+                textRow(title: LocalizedString("Range", comment: "Correction range override row label"),
+                        newer: (isPreMeal ? newer.preMealTargetRange : newer.workoutTargetRange).flatMap(formatQuantityRange),
+                        older: (isPreMeal ? older.preMealTargetRange : older.workoutTargetRange).flatMap(formatQuantityRange))
             case .none:
                 EmptyView()
             }
         }
     }
 
-    // MARK: Basal Comparison
-
-    private func basalComparisonTable(current: StoredSettings, past: StoredSettings, pastDate: Date) -> some View {
-        let currentItems = current.basalRateSchedule?.items ?? []
-        let pastItems = past.basalRateSchedule?.items ?? []
-        let allTimes = mergedTimeSlots(currentItems, pastItems)
-
-        return VStack(spacing: 0) {
-            comparisonColumnHeaders(pastDate: pastDate)
-
-            ForEach(Array(allTimes.enumerated()), id: \.offset) { _, time in
-                let currentVal = valueAt(time: time, in: currentItems)
-                let pastVal = valueAt(time: time, in: pastItems)
-                scheduleComparisonRow(
-                    time: time,
-                    currentValue: currentVal.map { String(format: "%.2f", $0) },
-                    pastValue: pastVal.map { String(format: "%.2f", $0) },
-                    delta: deltaString(current: currentVal, past: pastVal, format: "%+.2f")
-                )
-            }
-
-            Divider().padding(.vertical, 4)
-
-            let currentTotal = current.basalRateSchedule?.total()
-            let pastTotal = past.basalRateSchedule?.total()
-            HStack {
-                Text(LocalizedString("Total", comment: "Total row label in comparison table"))
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-                    .frame(width: 70, alignment: .leading)
-                Text(currentTotal.map { String(format: "%.1f U", $0) } ?? "—")
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-                    .frame(maxWidth: .infinity)
-                Text(pastTotal.map { String(format: "%.1f U", $0) } ?? "—")
-                    .font(.subheadline)
-                    .frame(maxWidth: .infinity)
-                    .foregroundColor(.secondary)
-                Text(deltaString(current: currentTotal, past: pastTotal, format: "%+.1f"))
-                    .font(.caption)
-                    .foregroundColor(deltaColor(current: currentTotal, past: pastTotal))
-                    .frame(width: 55, alignment: .trailing)
-            }
-            .padding(.vertical, 4)
-        }
-    }
-
-    // MARK: Schedule Comparison (generic)
-
-    private func scheduleComparisonTable(
-        currentItems: [RepeatingScheduleValue<Double>]?,
-        pastItems: [RepeatingScheduleValue<Double>]?,
-        pastDate: Date,
-        formatValue: @escaping (Double) -> String,
-        unitLabel: String
-    ) -> some View {
-        let current = currentItems ?? []
-        let past = pastItems ?? []
-        let allTimes = mergedTimeSlots(current, past)
-
-        return VStack(spacing: 0) {
-            comparisonColumnHeaders(pastDate: pastDate)
-
-            ForEach(Array(allTimes.enumerated()), id: \.offset) { _, time in
-                let currentVal = valueAt(time: time, in: current)
-                let pastVal = valueAt(time: time, in: past)
-                scheduleComparisonRow(
-                    time: time,
-                    currentValue: currentVal.map { formatValue($0) },
-                    pastValue: pastVal.map { formatValue($0) },
-                    delta: deltaString(current: currentVal, past: pastVal, format: "%+.1f")
-                )
-            }
-        }
-    }
-
-    // MARK: ISF Comparison
-
-    private func isfComparisonTable(current: StoredSettings, past: StoredSettings, pastDate: Date) -> some View {
-        let glucoseUnit = displayGlucosePreference.unit
-        let isfUnit = glucoseUnit.unitDivided(by: .internationalUnit())
-
-        let currentItems = current.insulinSensitivitySchedule?.items ?? []
-        let pastItems = past.insulinSensitivitySchedule?.items ?? []
-        let currentStoredUnit = current.insulinSensitivitySchedule?.unit
-        let pastStoredUnit = past.insulinSensitivitySchedule?.unit
-        let allTimes = mergedTimeSlots(currentItems, pastItems)
-
-        return VStack(spacing: 0) {
-            comparisonColumnHeaders(pastDate: pastDate)
-
-            ForEach(Array(allTimes.enumerated()), id: \.offset) { _, time in
-                let rawCurrent = valueAt(time: time, in: currentItems)
-                let rawPast = valueAt(time: time, in: pastItems)
-
-                let currentConverted = rawCurrent.flatMap { val in
-                    currentStoredUnit.map { HKQuantity(unit: $0, doubleValue: val).doubleValue(for: isfUnit) }
-                }
-                let pastConverted = rawPast.flatMap { val in
-                    pastStoredUnit.map { HKQuantity(unit: $0, doubleValue: val).doubleValue(for: isfUnit) }
-                }
-
-                scheduleComparisonRow(
-                    time: time,
-                    currentValue: currentConverted.map { formatGlucoseValue($0) },
-                    pastValue: pastConverted.map { formatGlucoseValue($0) },
-                    delta: deltaString(current: currentConverted, past: pastConverted, format: "%+.0f")
-                )
-            }
-        }
-    }
-
-    // MARK: Correction Range Comparison
-
-    private func correctionRangeComparisonTable(current: StoredSettings, past: StoredSettings, pastDate: Date) -> some View {
-        let glucoseUnit = displayGlucosePreference.unit
-        let currentItems = current.glucoseTargetRangeSchedule?.schedule(for: glucoseUnit)?.items ?? []
-        let pastItems = past.glucoseTargetRangeSchedule?.schedule(for: glucoseUnit)?.items ?? []
-        let allTimes = mergedRangeTimeSlots(currentItems, pastItems)
-
-        return VStack(spacing: 0) {
-            comparisonColumnHeaders(pastDate: pastDate)
-
-            ForEach(Array(allTimes.enumerated()), id: \.offset) { _, time in
-                let currentRange = rangeAt(time: time, in: currentItems)
-                let pastRange = rangeAt(time: time, in: pastItems)
-                HStack {
-                    Text(formatTimeOfDay(time))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .frame(width: 70, alignment: .leading)
-                    Text(currentRange.map { formatDoubleRange($0) } ?? "—")
-                        .font(.subheadline)
-                        .fontWeight(.medium)
-                        .frame(maxWidth: .infinity)
-                    Text(pastRange.map { formatDoubleRange($0) } ?? "—")
-                        .font(.subheadline)
-                        .frame(maxWidth: .infinity)
-                        .foregroundColor(.secondary)
-                    let midCurrent = currentRange.map { ($0.minValue + $0.maxValue) / 2.0 }
-                    let midPast = pastRange.map { ($0.minValue + $0.maxValue) / 2.0 }
-                    Text(deltaString(current: midCurrent, past: midPast, format: "%+.0f"))
-                        .font(.caption)
-                        .foregroundColor(deltaColor(current: midCurrent, past: midPast))
-                        .frame(width: 55, alignment: .trailing)
-                }
-                .padding(.vertical, 3)
-            }
-        }
-    }
-
-    // MARK: Scalar Comparison (Suspend Threshold)
-
-    private func scalarComparisonTable(current: StoredSettings, past: StoredSettings, pastDate: Date) -> some View {
-        let glucoseUnit = displayGlucosePreference.unit
-        let currentVal = current.suspendThreshold.map {
-            HKQuantity(unit: $0.unit, doubleValue: $0.value).doubleValue(for: glucoseUnit)
-        }
-        let pastVal = past.suspendThreshold.map {
-            HKQuantity(unit: $0.unit, doubleValue: $0.value).doubleValue(for: glucoseUnit)
-        }
-
-        return VStack(spacing: 6) {
-            comparisonColumnHeaders(pastDate: pastDate)
-            HStack {
-                Text(LocalizedString("Suspend At", comment: "Suspend threshold label"))
-                    .font(.subheadline)
-                    .frame(width: 70, alignment: .leading)
-                Text(currentVal.map { formatGlucoseValue($0) } ?? "—")
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-                    .frame(maxWidth: .infinity)
-                Text(pastVal.map { formatGlucoseValue($0) } ?? "—")
-                    .font(.subheadline)
-                    .frame(maxWidth: .infinity)
-                    .foregroundColor(.secondary)
-                Text(deltaString(current: currentVal, past: pastVal, format: "%+.0f"))
-                    .font(.caption)
-                    .foregroundColor(deltaColor(current: currentVal, past: pastVal))
-                    .frame(width: 55, alignment: .trailing)
-            }
-            .padding(.vertical, 4)
-        }
-    }
-
-    // MARK: Delivery Limits Comparison
-
-    private func deliveryLimitsComparisonTable(current: StoredSettings, past: StoredSettings, pastDate: Date) -> some View {
-        VStack(spacing: 6) {
-            comparisonColumnHeaders(pastDate: pastDate)
-
-            HStack {
-                Text(LocalizedString("Max Basal", comment: "Max basal rate label"))
-                    .font(.caption)
-                    .frame(width: 70, alignment: .leading)
-                Text(current.maximumBasalRatePerHour.map { String(format: "%.2f", $0) } ?? "—")
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-                    .frame(maxWidth: .infinity)
-                Text(past.maximumBasalRatePerHour.map { String(format: "%.2f", $0) } ?? "—")
-                    .font(.subheadline)
-                    .frame(maxWidth: .infinity)
-                    .foregroundColor(.secondary)
-                Text(deltaString(current: current.maximumBasalRatePerHour, past: past.maximumBasalRatePerHour, format: "%+.2f"))
-                    .font(.caption)
-                    .foregroundColor(deltaColor(current: current.maximumBasalRatePerHour, past: past.maximumBasalRatePerHour))
-                    .frame(width: 55, alignment: .trailing)
-            }
-            .padding(.vertical, 3)
-
-            HStack {
-                Text(LocalizedString("Max Bolus", comment: "Max bolus label"))
-                    .font(.caption)
-                    .frame(width: 70, alignment: .leading)
-                Text(current.maximumBolus.map { String(format: "%.1f", $0) } ?? "—")
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-                    .frame(maxWidth: .infinity)
-                Text(past.maximumBolus.map { String(format: "%.1f", $0) } ?? "—")
-                    .font(.subheadline)
-                    .frame(maxWidth: .infinity)
-                    .foregroundColor(.secondary)
-                Text(deltaString(current: current.maximumBolus, past: past.maximumBolus, format: "%+.1f"))
-                    .font(.caption)
-                    .foregroundColor(deltaColor(current: current.maximumBolus, past: past.maximumBolus))
-                    .frame(width: 55, alignment: .trailing)
-            }
-            .padding(.vertical, 3)
-        }
-    }
-
-    // MARK: Insulin Model Comparison
-
-    private func insulinModelComparison(current: StoredSettings, past: StoredSettings, pastDate: Date) -> some View {
-        VStack(spacing: 6) {
-            comparisonColumnHeaders(pastDate: pastDate)
-            HStack {
-                Text(LocalizedString("Model", comment: "Insulin model label"))
-                    .font(.subheadline)
-                    .frame(width: 70, alignment: .leading)
-                Text(current.defaultRapidActingModel.map { displayName(for: $0.modelType) } ?? "—")
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-                    .frame(maxWidth: .infinity)
-                Text(past.defaultRapidActingModel.map { displayName(for: $0.modelType) } ?? "—")
-                    .font(.subheadline)
-                    .frame(maxWidth: .infinity)
-                    .foregroundColor(.secondary)
-                let changed = current.defaultRapidActingModel?.modelType != past.defaultRapidActingModel?.modelType
-                Image(systemName: changed ? "arrow.right.circle.fill" : "equal.circle")
-                    .font(.caption)
-                    .foregroundColor(changed ? .orange : .green)
-                    .frame(width: 55, alignment: .trailing)
-            }
-            .padding(.vertical, 4)
-        }
-    }
-
-    // MARK: Override Range Comparison
-
-    private func overrideRangeComparison(current: StoredSettings, past: StoredSettings, pastDate: Date) -> some View {
-        let glucoseUnit = displayGlucosePreference.unit
-        let currentRange: ClosedRange<HKQuantity>? = therapySetting == .preMealCorrectionRangeOverride
-            ? current.preMealTargetRange : current.workoutTargetRange
-        let pastRange: ClosedRange<HKQuantity>? = therapySetting == .preMealCorrectionRangeOverride
-            ? past.preMealTargetRange : past.workoutTargetRange
-
-        return VStack(spacing: 6) {
-            comparisonColumnHeaders(pastDate: pastDate)
-            HStack {
-                Text(LocalizedString("Range", comment: "Range label"))
-                    .font(.subheadline)
-                    .frame(width: 70, alignment: .leading)
-                Text(currentRange.map { formatQuantityRange($0, unit: glucoseUnit) } ?? "—")
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-                    .frame(maxWidth: .infinity)
-                Text(pastRange.map { formatQuantityRange($0, unit: glucoseUnit) } ?? "—")
-                    .font(.subheadline)
-                    .frame(maxWidth: .infinity)
-                    .foregroundColor(.secondary)
-                Spacer().frame(width: 55)
-            }
-            .padding(.vertical, 4)
-        }
-    }
-
-    // MARK: Comparison Helpers
-
-    private func comparisonColumnHeaders(pastDate: Date) -> some View {
+    private var columnHeaders: some View {
         HStack {
-            Spacer().frame(width: 70)
-            currentColumnHeaderText
-                .font(.caption)
-                .fontWeight(.semibold)
+            Spacer().frame(width: firstColumnWidth)
+            Text(newerColumnTitle)
                 .foregroundColor(.accentColor)
                 .frame(maxWidth: .infinity)
-            Text(shortDate(pastDate))
-                .font(.caption)
-                .fontWeight(.semibold)
-                .foregroundColor(.secondary)
+            Text(olderColumnTitle)
+                .foregroundColor(.orange)
                 .frame(maxWidth: .infinity)
-            Text(LocalizedString("Δ", comment: "Column header: delta/change"))
-                .font(.caption)
-                .fontWeight(.semibold)
+            Text(LocalizedString("Δ", comment: "Column header: difference"))
                 .foregroundColor(.secondary)
-                .frame(width: 55, alignment: .trailing)
+                .frame(width: deltaColumnWidth, alignment: .trailing)
         }
+        .font(.caption.weight(.semibold))
         .padding(.bottom, 4)
     }
 
-    private var currentColumnHeaderText: Text {
-        if currentIndex == 0 {
-            return Text(LocalizedString("Now", comment: "Column header: current value"))
-        }
-        if let currentDate = currentSnapshot?.date {
-            return Text(shortDate(currentDate))
-        }
-        return Text("")
-    }
+    private var firstColumnWidth: CGFloat { 72 }
+    private var deltaColumnWidth: CGFloat { 60 }
 
-    private func scheduleComparisonRow(time: TimeInterval, currentValue: String?, pastValue: String?, delta: String) -> some View {
+    /// - Parameter note: Shown under the title, e.g. whether a schedule segment starts at
+    ///   this time only in the newer ("added") or only in the older ("removed") schedule.
+    private func row(title: String, note: String? = nil, newer: String?, older: String?, delta: String) -> some View {
         HStack {
-            Text(formatTimeOfDay(time))
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .frame(width: 70, alignment: .leading)
-            Text(currentValue ?? "—")
-                .font(.subheadline)
-                .fontWeight(.medium)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                if let note {
+                    Text(note)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.secondary)
+                }
+            }
+            .frame(width: firstColumnWidth, alignment: .leading)
+            Text(newer ?? notSetText)
+                .font(.subheadline.weight(.medium).monospacedDigit())
+                .foregroundColor(newer == nil ? .secondary : .primary)
                 .frame(maxWidth: .infinity)
-            Text(pastValue ?? "—")
-                .font(.subheadline)
-                .frame(maxWidth: .infinity)
+            Text(older ?? notSetText)
+                .font(.subheadline.monospacedDigit())
                 .foregroundColor(.secondary)
+                .frame(maxWidth: .infinity)
             Text(delta)
-                .font(.caption)
-                .foregroundColor(delta.hasPrefix("+") ? .orange : delta.hasPrefix("-") ? .blue : .secondary)
-                .frame(width: 55, alignment: .trailing)
+                .font(.caption.monospacedDigit())
+                // Neutral color: a change is neither good nor bad by itself.
+                .foregroundColor(delta == "=" || delta == "—" ? .secondary : .primary)
+                .frame(width: deltaColumnWidth, alignment: .trailing)
         }
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
         .padding(.vertical, 3)
+        .accessibilityElement(children: .combine)
     }
 
-    // MARK: - Timeline Section
+    private var notSetText: String {
+        LocalizedString("Not set", comment: "Shown when a therapy setting had no value")
+    }
 
-    private var timelineSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(String(format: LocalizedString("%d changes recorded", comment: "Timeline header (1: count)"), allSnapshots.count))
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-                    .foregroundColor(.secondary)
-                Spacer()
-            }
-            .padding(.bottom, 10)
+    // MARK: Rows per setting
 
-            ForEach(Array(allSnapshots.enumerated()), id: \.element.id) { index, snapshot in
-                let isCurrent = index == currentIndex
-                let isSelected = index == comparisonIndex
-                let isLast = index == allSnapshots.count - 1
+    @ViewBuilder
+    private func basalRows(newer: StoredSettings, older: StoredSettings) -> some View {
+        let newerItems = newer.basalRateSchedule?.items ?? []
+        let olderItems = older.basalRateSchedule?.items ?? []
+        ForEach(mergedTimeSlots(newerItems.map(\.startTime), olderItems.map(\.startTime)), id: \.self) { time in
+            let newerValue = valueAt(time, in: newerItems)
+            let olderValue = valueAt(time, in: olderItems)
+            row(title: formatTimeOfDay(time),
+                note: segmentNote(time, newer: newerItems, older: olderItems),
+                newer: newerValue.map(formatInsulinRate),
+                older: olderValue.map(formatInsulinRate),
+                delta: delta(newerValue, olderValue, format: formatInsulinRate))
+        }
+        Divider().padding(.vertical, 4)
+        let newerTotal = newer.basalRateSchedule?.total()
+        let olderTotal = older.basalRateSchedule?.total()
+        row(title: LocalizedString("Total U/day", comment: "Daily basal total row label"),
+            newer: newerTotal.map { formatNumber($0, maxFractionDigits: 2) },
+            older: olderTotal.map { formatNumber($0, maxFractionDigits: 2) },
+            delta: delta(newerTotal, olderTotal, format: { formatNumber($0, maxFractionDigits: 2) }))
+    }
 
-                HStack(alignment: .top, spacing: 10) {
-                    // Timeline dot and line
-                    VStack(spacing: 0) {
-                        Circle()
-                            .fill(isCurrent ? Color.accentColor : isSelected ? Color.orange : Color.secondary.opacity(0.4))
-                            .frame(width: isSelected ? 14 : 10, height: isSelected ? 14 : 10)
-                            .padding(.top, 4)
-                            .accessibilityHidden(true)
-                        if !isLast {
-                            Rectangle()
-                                .fill(Color.secondary.opacity(0.2))
-                                .frame(width: 2)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .frame(width: 14)
-
-                    // Entry content
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            if isCurrent {
-                                Text(LocalizedString("Current", comment: "Badge for the current therapy setting value"))
-                                    .font(.caption2)
-                                    .fontWeight(.bold)
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.accentColor)
-                                    .cornerRadius(4)
-                            }
-                            if isSelected && !isCurrent {
-                                Text(LocalizedString("Comparing", comment: "Badge for selected comparison entry"))
-                                    .font(.caption2)
-                                    .fontWeight(.bold)
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.orange)
-                                    .cornerRadius(4)
-                            }
-                            Text(relativeDate(for: snapshot.date))
-                                .font(.subheadline)
-                                .fontWeight(isCurrent || isSelected ? .semibold : .regular)
-                            Spacer()
-                            Text(shortDate(snapshot.date))
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-
-                        timelineValueSummary(snapshot: snapshot)
-                    }
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 10)
-                    .background(isSelected ? Color.orange.opacity(0.06) : Color(.secondarySystemGroupedBackground))
-                    .cornerRadius(10)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        guard !isCurrent, !isSelected else { return }
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            if index < currentIndex {
-                                currentIndex = index
-                            } else {
-                                comparisonIndex = index
-                            }
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(isCurrent
-                        ? LocalizedString("Current value", comment: "Accessibility: current entry")
-                        : String(format: LocalizedString("Value from %@", comment: "Accessibility: past entry (1: date)"), relativeDate(for: snapshot.date)))
-                    .accessibilityHint(accessibilityHint(forIndex: index, isCurrent: isCurrent, isSelected: isSelected))
-                    .accessibilityAddTraits(isCurrent || isSelected ? [] : .isButton)
-                }
-                .padding(.bottom, isLast ? 0 : 2)
-            }
+    @ViewBuilder
+    private func scheduleRows(newer: ([RepeatingScheduleValue<Double>], HKUnit)?,
+                              older: ([RepeatingScheduleValue<Double>], HKUnit)?,
+                              displayUnit: HKUnit,
+                              format: @escaping (Double) -> String) -> some View {
+        let newerItems = newer.map { convertItems($0.0, from: $0.1, to: displayUnit) } ?? []
+        let olderItems = older.map { convertItems($0.0, from: $0.1, to: displayUnit) } ?? []
+        ForEach(mergedTimeSlots(newerItems.map(\.startTime), olderItems.map(\.startTime)), id: \.self) { time in
+            let newerValue = valueAt(time, in: newerItems)
+            let olderValue = valueAt(time, in: olderItems)
+            row(title: formatTimeOfDay(time),
+                note: segmentNote(time, newer: newerItems, older: olderItems),
+                newer: newerValue.map(format),
+                older: olderValue.map(format),
+                delta: delta(newerValue, olderValue, format: format))
         }
     }
 
     @ViewBuilder
-    private func timelineValueSummary(snapshot: TherapySettingSnapshot) -> some View {
+    private func correctionRangeRows(newer: StoredSettings, older: StoredSettings) -> some View {
+        let unit = displayGlucosePreference.unit
+        let newerItems = rangeItems(newer.glucoseTargetRangeSchedule, unit: unit)
+        let olderItems = rangeItems(older.glucoseTargetRangeSchedule, unit: unit)
+        ForEach(mergedTimeSlots(newerItems.map(\.startTime), olderItems.map(\.startTime)), id: \.self) { time in
+            let newerRange = valueAt(time, in: newerItems)
+            let olderRange = valueAt(time, in: olderItems)
+            row(title: formatTimeOfDay(time),
+                note: segmentNote(time, newer: newerItems, older: olderItems),
+                newer: newerRange.map(formatRange),
+                older: olderRange.map(formatRange),
+                delta: newerRange == nil || olderRange == nil ? "—" : (newerRange == olderRange ? "=" : "≠"))
+        }
+    }
+
+    /// "added" when a segment starts at `time` only in the newer schedule, "removed" when
+    /// only in the older one. Explains rows that differ only because segments moved.
+    private func segmentNote<T>(_ time: TimeInterval, newer: [RepeatingScheduleValue<T>], older: [RepeatingScheduleValue<T>]) -> String? {
+        let inNewer = newer.contains { $0.startTime == time }
+        let inOlder = older.contains { $0.startTime == time }
+        guard !newer.isEmpty, !older.isEmpty, inNewer != inOlder else { return nil }
+        return inNewer
+            ? LocalizedString("added", comment: "Compare table: a schedule segment starts at this time only in the newer entry")
+            : LocalizedString("removed", comment: "Compare table: a schedule segment starts at this time only in the older entry")
+    }
+
+    private func singleValueRow(title: String, newer: Double?, older: Double?, format: @escaping (Double) -> String) -> some View {
+        row(title: title, newer: newer.map(format), older: older.map(format), delta: delta(newer, older, format: format))
+    }
+
+    private func textRow(title: String, newer: String?, older: String?) -> some View {
+        row(title: title, newer: newer, older: older,
+            delta: newer == nil && older == nil ? "—" : (newer == older ? "=" : "≠"))
+    }
+
+    // MARK: - Timeline
+
+    private var timelineSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(String(format: LocalizedString("History entries: %d", comment: "Timeline header (1: number of entries)"), changes.count))
+                .font(.subheadline)
+                .fontWeight(.semibold)
+                .foregroundColor(.secondary)
+                .padding(.bottom, 10)
+
+            ForEach(changes.indices, id: \.self) { index in
+                timelineRow(index)
+                    .padding(.bottom, index == changes.count - 1 ? 0 : 2)
+            }
+        }
+    }
+
+    private func timelineRow(_ index: Int) -> some View {
+        let isNewer = index == newerIndex
+        let isOlder = index == olderIndex && changes.count > 1
+        let isLast = index == changes.count - 1
+        let markerColor: Color = isNewer ? .accentColor : isOlder ? .orange : Color.secondary.opacity(0.4)
+
+        return HStack(alignment: .top, spacing: 10) {
+            VStack(spacing: 0) {
+                Circle()
+                    .fill(markerColor)
+                    .frame(width: isNewer || isOlder ? 14 : 10, height: isNewer || isOlder ? 14 : 10)
+                    .padding(.top, 4)
+                if !isLast {
+                    Rectangle()
+                        .fill(Color.secondary.opacity(0.2))
+                        .frame(width: 2)
+                }
+            }
+            .frame(width: 14)
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    if index == 0 {
+                        badge(LocalizedString("Now", comment: "Badge for the current value of a therapy setting"), color: .accentColor)
+                    } else if isNewer {
+                        badge(LocalizedString("Newer", comment: "Badge for the newer compared entry"), color: .accentColor)
+                    }
+                    if isOlder {
+                        badge(LocalizedString("Older", comment: "Badge for the older compared entry"), color: .orange)
+                    }
+                    Text(entryTag(index))
+                        .font(.caption.monospacedDigit())
+                        .foregroundColor(.secondary)
+                    Text(entryDate(index))
+                        .font(.subheadline)
+                        .fontWeight(isNewer || isOlder ? .semibold : .regular)
+                    Spacer()
+                    Text(shortDate(changes[index].date))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                summary(index)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            .padding(.vertical, 8)
+            .padding(.horizontal, 10)
+            .background(isOlder ? Color.orange.opacity(0.06) : isNewer ? Color.accentColor.opacity(0.06) : Color(.secondarySystemGroupedBackground))
+            .cornerRadius(10)
+            .contentShape(Rectangle())
+            .onTapGesture { select(index) }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(entryLabel(index))
+            .accessibilityHint(isNewer || isOlder || changes.count < 2 ? "" : LocalizedString("Tap to compare", comment: "Accessibility hint: tap a history entry to compare it"))
+            .accessibilityAddTraits(isNewer || isOlder ? [] : .isButton)
+        }
+    }
+
+    private func select(_ index: Int) {
+        guard changes.count > 1, index != newerIndex, index != olderIndex else { return }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            if index < newerIndex {
+                newerIndex = index
+            } else {
+                olderIndex = index
+            }
+        }
+    }
+
+    private func badge(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption2)
+            .fontWeight(.bold)
+            .foregroundColor(.white)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color)
+            .cornerRadius(4)
+    }
+
+    // MARK: - Timeline summaries
+    //
+    // Each timeline row says what changed compared with the entry before it (the next
+    // older one), e.g. "06:00: 1.05 → 1.15", "Added 21:00: 0.80", "Moved 06:00 → 07:00".
+    // The oldest entry has nothing to compare with and describes its starting state.
+
+    /// Maximum change lines per timeline row before "+N more".
+    private static let maxSummaryLines = 3
+
+    @ViewBuilder
+    private func summary(_ index: Int) -> some View {
+        let settings = changes[index].settings
+        let previous = index + 1 < changes.count ? changes[index + 1].settings : nil
+        let lines = summaryLines(settings, previous: previous)
+        let shown = Array(lines.prefix(Self.maxSummaryLines))
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 1) {
+                ForEach(shown.indices, id: \.self) { Text(shown[$0]) }
+                if lines.count > shown.count {
+                    Text(String(format: LocalizedString("+%d more", comment: "Timeline row: number of further changes not listed"), lines.count - shown.count))
+                }
+            }
+            if therapySetting == .basalRate, let total = settings.basalRateSchedule?.total() {
+                Spacer()
+                Text(String(format: LocalizedString("%@ U/day", comment: "Daily basal total (1: amount)"), formatNumber(total, maxFractionDigits: 2)))
+                    .fontWeight(.medium)
+            }
+        }
+    }
+
+    private func summaryLines(_ settings: StoredSettings, previous: StoredSettings?) -> [String] {
+        let glucoseUnit = displayGlucosePreference.unit
         switch therapySetting {
         case .basalRate:
-            if let schedule = snapshot.settings.basalRateSchedule {
-                HStack {
-                    Text(schedule.items.map { String(format: "%.2f", $0.value) }.joined(separator: " / "))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                    Spacer()
-                    Text(String(format: "%.1f U/day", schedule.total()))
-                        .font(.caption)
-                        .fontWeight(.medium)
-                }
-            }
+            return scheduleSummary(settings.basalRateSchedule?.items, previous: previous.map { $0.basalRateSchedule?.items },
+                                   format: { formatInsulinRate($0) + " " + LocalizedString("U/hr", comment: "Unit: insulin units per hour") })
         case .carbRatio:
-            if let items = snapshot.settings.carbRatioSchedule?.items {
-                Text(items.map { String(format: "%.0f", $0.value) }.joined(separator: " / ") + " g/U")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
+            return scheduleSummary(settings.carbRatioSchedule.map { convertItems($0.items, from: $0.unit, to: .gram()) },
+                                   previous: previous.map { $0.carbRatioSchedule.map { convertItems($0.items, from: $0.unit, to: .gram()) } },
+                                   format: { formatNumber($0, maxFractionDigits: 1) + " g/U" })
         case .insulinSensitivity:
-            if let items = snapshot.settings.insulinSensitivitySchedule?.items {
-                let unit = snapshot.settings.insulinSensitivitySchedule?.unit
-                let isfUnit = displayGlucosePreference.unit.unitDivided(by: .internationalUnit())
-                let converted = items.map { item -> String in
-                    let val = unit.map { HKQuantity(unit: $0, doubleValue: item.value).doubleValue(for: isfUnit) } ?? item.value
-                    return formatGlucoseValue(val)
-                }
-                Text(converted.joined(separator: " / ") + " /U")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
+            let isfUnit = glucoseUnit.unitDivided(by: .internationalUnit())
+            return scheduleSummary(settings.insulinSensitivitySchedule.map { convertItems($0.items, from: $0.unit, to: isfUnit) },
+                                   previous: previous.map { $0.insulinSensitivitySchedule.map { convertItems($0.items, from: $0.unit, to: isfUnit) } },
+                                   format: { formatGlucose($0) + " " + glucoseUnitLabel + "/U" })
         case .glucoseTargetRange:
-            if let schedule = snapshot.settings.glucoseTargetRangeSchedule?.schedule(for: displayGlucosePreference.unit) {
-                Text(schedule.items.map { formatDoubleRange($0.value) }.joined(separator: " / "))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
+            return scheduleSummary(settings.glucoseTargetRangeSchedule.map { rangeItems($0, unit: glucoseUnit) },
+                                   previous: previous.map { $0.glucoseTargetRangeSchedule.map { rangeItems($0, unit: glucoseUnit) } },
+                                   format: { formatRange($0) + " " + glucoseUnitLabel })
         case .suspendThreshold:
-            if let threshold = snapshot.settings.suspendThreshold {
-                let val = HKQuantity(unit: threshold.unit, doubleValue: threshold.value).doubleValue(for: displayGlucosePreference.unit)
-                Text(formatGlucoseValue(val))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+            let value: (StoredSettings) -> String? = { s in
+                s.suspendThreshold.flatMap { self.convert($0.value, from: $0.unit, to: glucoseUnit) }.map { self.formatGlucose($0) + " " + self.glucoseUnitLabel }
             }
+            return valueSummary(title: nil, value(settings), previous: previous.map(value))
         case .deliveryLimits:
-            HStack {
-                if let rate = snapshot.settings.maximumBasalRatePerHour {
-                    Text(String(format: "%.2f U/hr", rate))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-                if let bolus = snapshot.settings.maximumBolus {
-                    Text(String(format: "%.1f U max", bolus))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
+            let maxBasal: (StoredSettings) -> String? = { s in s.maximumBasalRatePerHour.map { self.formatInsulinRate($0) + " " + LocalizedString("U/hr", comment: "Unit: insulin units per hour") } }
+            let maxBolus: (StoredSettings) -> String? = { s in s.maximumBolus.map { self.formatNumber($0, maxFractionDigits: 2) + " U" } }
+            return valueSummary(title: LocalizedString("Max basal", comment: "Delivery limits: maximum basal rate"), maxBasal(settings), previous: previous.map(maxBasal))
+                + valueSummary(title: LocalizedString("Max bolus", comment: "Delivery limits: maximum bolus"), maxBolus(settings), previous: previous.map(maxBolus))
         case .insulinModel:
-            if let model = snapshot.settings.defaultRapidActingModel {
-                Text(displayName(for: model.modelType))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+            let model: (StoredSettings) -> String? = { s in s.defaultRapidActingModel.map { self.displayName(for: $0.modelType) } }
+            return valueSummary(title: nil, model(settings), previous: previous.map(model))
+        case .preMealCorrectionRangeOverride, .workoutCorrectionRangeOverride:
+            let isPreMeal = therapySetting == .preMealCorrectionRangeOverride
+            let range: (StoredSettings) -> String? = { s in
+                (isPreMeal ? s.preMealTargetRange : s.workoutTargetRange).flatMap(self.formatQuantityRange).map { $0 + " " + self.glucoseUnitLabel }
             }
-        case .preMealCorrectionRangeOverride:
-            if let range = snapshot.settings.preMealTargetRange {
-                Text(formatQuantityRange(range, unit: displayGlucosePreference.unit))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-        case .workoutCorrectionRangeOverride:
-            if let range = snapshot.settings.workoutTargetRange {
-                Text(formatQuantityRange(range, unit: displayGlucosePreference.unit))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
+            return valueSummary(title: nil, range(settings), previous: previous.map(range))
         case .none:
-            EmptyView()
+            return []
         }
     }
 
-    private func accessibilityHint(forIndex index: Int, isCurrent: Bool, isSelected: Bool) -> String {
-        if isCurrent || isSelected { return "" }
-        return index < currentIndex
-            ? LocalizedString("Tap to set as current value", comment: "Accessibility: tap to set as current")
-            : LocalizedString("Tap to compare with current value", comment: "Accessibility: tap to compare")
+    /// One line for a single value: its value for the oldest entry, "old → new" when it
+    /// changed, nothing when it didn't (e.g. the other delivery limit changed).
+    /// - Parameter previous: nil for the oldest entry; `.some(nil)` when the previous entry had no value.
+    private func valueSummary(title: String?, _ value: String?, previous: String??) -> [String] {
+        let prefix = title.map { $0 + " " } ?? ""
+        guard let previous else {
+            return [prefix + (value ?? notSetText)]
+        }
+        guard previous != value else { return [] }
+        return [prefix + (previous ?? notSetText) + " → " + (value ?? notSetText)]
     }
 
-    // MARK: - Data Loading
-
-    private func loadHistory() async {
-        guard let provider = settingsProvider else {
-            isLoading = false
-            return
+    /// The changes from the previous schedule to this one, in time order.
+    /// - Parameter previous: nil for the oldest entry; `.some(nil)` when the previous entry had no schedule.
+    private func scheduleSummary<T: Equatable>(_ items: [RepeatingScheduleValue<T>]?,
+                                               previous: [RepeatingScheduleValue<T>]??,
+                                               format: (T) -> String) -> [String] {
+        guard let items else {
+            return [notSetText]
+        }
+        guard let previous else {
+            return [String(format: LocalizedString("First recorded · %@", comment: "Timeline: oldest schedule entry (1: number of time segments)"), segmentCount(items.count))]
+        }
+        guard let previousItems = previous else {
+            return [String(format: LocalizedString("Set · %@", comment: "Timeline: schedule set after having no value (1: number of time segments)"), segmentCount(items.count))]
         }
 
-        do {
-            let allSettings = try await provider()
-            let changes = TherapySettingHistoryFilter.filterToChanges(allSettings, for: therapySetting)
-            allSnapshots = changes.map { TherapySettingSnapshot(date: $0.date, settings: $0.settings) }
-            trendAnalysis = TherapySettingHistoryFilter.analyzeTrend(changes, for: therapySetting)
-            currentIndex = 0
-            comparisonIndex = allSnapshots.count > 1 ? 1 : 0
-        } catch {
-            allSnapshots = []
-        }
-        isLoading = false
-    }
-
-    // MARK: - Formatting Helpers
-
-    private func mergedTimeSlots(_ a: [RepeatingScheduleValue<Double>], _ b: [RepeatingScheduleValue<Double>]) -> [TimeInterval] {
-        let times = Set(a.map(\.startTime) + b.map(\.startTime))
-        return times.sorted()
-    }
-
-    private func mergedRangeTimeSlots(_ a: [RepeatingScheduleValue<DoubleRange>], _ b: [RepeatingScheduleValue<DoubleRange>]) -> [TimeInterval] {
-        let times = Set(a.map(\.startTime) + b.map(\.startTime))
-        return times.sorted()
-    }
-
-    private func valueAt(time: TimeInterval, in items: [RepeatingScheduleValue<Double>]) -> Double? {
-        var result: Double?
-        for item in items {
-            if item.startTime <= time {
-                result = item.value
-            } else {
-                break
+        return TherapyScheduleDiff.changes(from: previousItems, to: items).map { change in
+            switch change {
+            case .moved(let from, let to, let value):
+                return String(format: LocalizedString("Moved %1$@ → %2$@ (%3$@)", comment: "Timeline: a schedule segment's start time changed (1: old time, 2: new time, 3: value)"),
+                              formatTimeOfDay(from), formatTimeOfDay(to), format(value))
+            case .changed(let at, let from, let to):
+                return String(format: LocalizedString("%1$@: %2$@ → %3$@", comment: "Timeline: a schedule value changed (1: time, 2: old value, 3: new value)"),
+                              formatTimeOfDay(at), format(from), format(to))
+            case .added(let at, let value):
+                return String(format: LocalizedString("Added %1$@: %2$@", comment: "Timeline: a schedule segment was added (1: start time, 2: value)"),
+                              formatTimeOfDay(at), format(value))
+            case .removed(let at, let value):
+                return String(format: LocalizedString("Removed %1$@ (was %2$@)", comment: "Timeline: a schedule segment was removed (1: start time, 2: its value)"),
+                              formatTimeOfDay(at), format(value))
             }
         }
-        return result
     }
 
-    private func rangeAt(time: TimeInterval, in items: [RepeatingScheduleValue<DoubleRange>]) -> DoubleRange? {
-        var result: DoubleRange?
-        for item in items {
-            if item.startTime <= time {
-                result = item.value
-            } else {
-                break
-            }
+    private func segmentCount(_ count: Int) -> String {
+        count == 1
+            ? LocalizedString("1 time segment", comment: "Number of time segments in a schedule, singular")
+            : String(format: LocalizedString("%d time segments", comment: "Number of time segments in a schedule, plural"), count)
+    }
+
+    // MARK: - Values and units
+
+    private var glucoseUnitLabel: String {
+        displayGlucosePreference.unit.shortLocalizedUnitString()
+    }
+
+    /// Converts between units, or returns nil when they are incompatible:
+    /// `HKQuantity.doubleValue(for:)` raises an uncatchable exception in that case,
+    /// and a display screen must never crash Loop.
+    private func convert(_ value: Double, from unit: HKUnit, to target: HKUnit) -> Double? {
+        let quantity = HKQuantity(unit: unit, doubleValue: value)
+        guard quantity.is(compatibleWith: target) else { return nil }
+        return quantity.doubleValue(for: target)
+    }
+
+    private func convertItems(_ items: [RepeatingScheduleValue<Double>], from unit: HKUnit, to target: HKUnit) -> [RepeatingScheduleValue<Double>] {
+        items.compactMap { item in
+            convert(item.value, from: unit, to: target).map { RepeatingScheduleValue(startTime: item.startTime, value: $0) }
         }
-        return result
     }
 
-    private func deltaString(current: Double?, past: Double?, format: String) -> String {
-        guard let c = current, let p = past else { return "—" }
-        let diff = c - p
-        if abs(diff) < 0.001 { return "=" }
-        return String(format: format, diff)
-    }
-
-    private func deltaColor(current: Double?, past: Double?) -> Color {
-        guard let c = current, let p = past else { return .secondary }
-        let diff = c - p
-        if abs(diff) < 0.001 { return .secondary }
-        return diff > 0 ? .orange : .blue
-    }
-
-    private func formatGlucoseValue(_ value: Double) -> String {
-        if displayGlucosePreference.unit == .millimolesPerLiter {
-            return String(format: "%.1f", value)
+    private func rangeItems(_ schedule: GlucoseRangeSchedule?, unit: HKUnit) -> [RepeatingScheduleValue<DoubleRange>] {
+        guard let schedule else { return [] }
+        return schedule.items.compactMap { item in
+            guard let low = convert(item.value.minValue, from: schedule.unit, to: unit),
+                  let high = convert(item.value.maxValue, from: schedule.unit, to: unit) else { return nil }
+            return RepeatingScheduleValue(startTime: item.startTime, value: DoubleRange(minValue: low, maxValue: high))
         }
-        return String(format: "%.0f", value)
     }
 
-    private func formatDoubleRange(_ range: DoubleRange) -> String {
-        if displayGlucosePreference.unit == .millimolesPerLiter {
-            return String(format: "%.1f–%.1f", range.minValue, range.maxValue)
-        }
-        return String(format: "%.0f–%.0f", range.minValue, range.maxValue)
+    private func mergedTimeSlots(_ a: [TimeInterval], _ b: [TimeInterval]) -> [TimeInterval] {
+        Set(a + b).sorted()
     }
 
-    private func formatQuantityRange(_ range: ClosedRange<HKQuantity>, unit: HKUnit) -> String {
-        let low = range.lowerBound.doubleValue(for: unit)
-        let high = range.upperBound.doubleValue(for: unit)
-        if unit == .millimolesPerLiter {
-            return String(format: "%.1f–%.1f", low, high)
-        }
-        return String(format: "%.0f–%.0f", low, high)
+    /// The schedule value in effect at `time` (seconds after midnight).
+    private func valueAt<T>(_ time: TimeInterval, in items: [RepeatingScheduleValue<T>]) -> T? {
+        items.last { $0.startTime <= time }?.value
     }
 
+    private func delta(_ newer: Double?, _ older: Double?, format: (Double) -> String) -> String {
+        guard let newer, let older else { return "—" }
+        let difference = newer - older
+        let formatted = format(abs(difference))
+        // Compare what the user would see, so a difference that rounds to zero shows "=".
+        guard formatted != format(0) else { return "=" }
+        return (difference > 0 ? "+" : "−") + formatted
+    }
+
+    // MARK: - Formatting
+
+    /// Insulin rates keep up to 3 decimals: pumps with 0.025 U/hr steps must show
+    /// 0.075, not a rounded 0.07 or 0.08.
+    private func formatInsulinRate(_ value: Double) -> String {
+        formatNumber(value, minFractionDigits: 2, maxFractionDigits: 3)
+    }
+
+    private func formatGlucose(_ value: Double) -> String {
+        formatNumber(value, maxFractionDigits: displayGlucosePreference.unit == .millimolesPerLiter ? 1 : 0)
+    }
+
+    private func formatRange(_ range: DoubleRange) -> String {
+        "\(formatGlucose(range.minValue))–\(formatGlucose(range.maxValue))"
+    }
+
+    private func formatQuantityRange(_ range: ClosedRange<HKQuantity>) -> String? {
+        let unit = displayGlucosePreference.unit
+        guard range.lowerBound.is(compatibleWith: unit), range.upperBound.is(compatibleWith: unit) else { return nil }
+        return "\(formatGlucose(range.lowerBound.doubleValue(for: unit)))–\(formatGlucose(range.upperBound.doubleValue(for: unit)))"
+    }
+
+    private func formatNumber(_ value: Double, minFractionDigits: Int = 0, maxFractionDigits: Int) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = minFractionDigits
+        formatter.maximumFractionDigits = maxFractionDigits
+        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+    }
+
+    /// Same names as the insulin model editor.
     private func displayName(for modelType: StoredInsulinModel.ModelType) -> String {
         switch modelType {
-        case .rapidAdult: return LocalizedString("Rapid Adult", comment: "Insulin model name")
-        case .rapidChild: return LocalizedString("Rapid Child", comment: "Insulin model name")
-        case .fiasp: return "Fiasp"
-        case .lyumjev: return "Lyumjev"
-        case .afrezza: return "Afrezza"
+        case .rapidAdult: return ExponentialInsulinModelPreset.rapidActingAdult.title
+        case .rapidChild: return ExponentialInsulinModelPreset.rapidActingChild.title
+        case .fiasp: return ExponentialInsulinModelPreset.fiasp.title
+        case .lyumjev: return ExponentialInsulinModelPreset.lyumjev.title
+        case .afrezza: return ExponentialInsulinModelPreset.afrezza.title
         }
+    }
+
+    /// Schedule times are offsets from midnight in the schedule's own time zone, so
+    /// they are formatted as wall-clock times without applying any time zone or DST.
+    private func formatTimeOfDay(_ interval: TimeInterval) -> String {
+        Self.timeOfDayFormatter.string(from: Date(timeIntervalSinceReferenceDate: interval))
     }
 
     private static let timeOfDayFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.timeStyle = .short
-        return f
+        let formatter = DateFormatter()
+        formatter.timeStyle = .short
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        return formatter
     }()
-
-    private static let shortDateFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateStyle = .short
-        return f
-    }()
-
-    private func formatTimeOfDay(_ interval: TimeInterval) -> String {
-        let date = Calendar.current.startOfDay(for: Date()).addingTimeInterval(interval)
-        return Self.timeOfDayFormatter.string(from: date)
-    }
 
     private func shortDate(_ date: Date) -> String {
         Self.shortDateFormatter.string(from: date)
     }
+
+    private static let shortDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .short
+        return formatter
+    }()
 }
 
-// MARK: - Relative Date Formatting
-
 private let relativeDateFormatter: RelativeDateTimeFormatter = {
-    let f = RelativeDateTimeFormatter()
-    f.unitsStyle = .full
-    f.dateTimeStyle = .named
-    return f
+    let formatter = RelativeDateTimeFormatter()
+    formatter.unitsStyle = .full
+    formatter.dateTimeStyle = .named
+    return formatter
 }()
 
-private func relativeDate(for date: Date, now: Date = Date()) -> String {
-    return relativeDateFormatter.localizedString(for: date, relativeTo: now)
+func relativeDate(for date: Date, now: Date = Date()) -> String {
+    relativeDateFormatter.localizedString(for: date, relativeTo: now)
 }
 
 // MARK: - Previews
 
-#if DEBUG
+#if DEBUG && targetEnvironment(simulator)
 struct TherapySettingHistoryView_Previews: PreviewProvider {
+    static let entries = TherapySettingsHistorySimulation.history().map { TherapySettingsHistoryEntry(settings: $0) }
 
-    static let mgdL = HKUnit.milligramsPerDeciliter
-    static let isfUnit = HKUnit.milligramsPerDeciliter.unitDivided(by: .internationalUnit())
-
-    static func daysAgo(_ n: Int) -> Date {
-        Calendar.current.date(byAdding: .day, value: -n, to: Date())!
-    }
-
-    // NOTE: A near-identical fixture generator exists for the runtime simulator path in
-    // Loop/View Controllers/StatusTableViewController.swift (`simulatedSettingsHistory()`).
-    // They intentionally diverge (count, cadence, fields populated) — this one is preview-only;
-    // the other is the production-realistic simulator fixture. Keep them in sync in spirit:
-    // changes to the StoredSettings shape likely need to land in both.
-    static func generateLongHistory() -> [StoredSettings] {
-        var settings: [StoredSettings] = []
-        for i in 0..<25 {
-            let baseRate = 0.5 + Double(i % 8) * 0.05
-            let maxBasal = 3.0 + Double(i % 5) * 0.5
-            let threshold = 55.0 + Double(i % 4) * 5.0
-            let carbRatio = 10.0 + Double(i % 6)
-            let isf = 40.0 + Double(i % 5) * 5.0
-
-            settings.append(StoredSettings(
-                date: daysAgo(i * 3),
-                glucoseTargetRangeSchedule: GlucoseRangeSchedule(unit: mgdL, dailyItems: [
-                    RepeatingScheduleValue(startTime: 0, value: DoubleRange(minValue: 95 + Double(i % 3) * 5, maxValue: 110 + Double(i % 3) * 5)),
-                    RepeatingScheduleValue(startTime: 21600, value: DoubleRange(minValue: 90 + Double(i % 4) * 5, maxValue: 105 + Double(i % 4) * 5)),
-                ]),
-                maximumBasalRatePerHour: maxBasal,
-                maximumBolus: 6.0 + Double(i % 3) * 2.0,
-                suspendThreshold: GlucoseThreshold(unit: mgdL, value: threshold),
-                defaultRapidActingModel: StoredInsulinModel(
-                    modelType: i % 3 == 0 ? .rapidChild : .rapidAdult,
-                    delay: 600, actionDuration: 21600, peakActivity: 10800
-                ),
-                basalRateSchedule: BasalRateSchedule(dailyItems: [
-                    RepeatingScheduleValue(startTime: 0, value: baseRate),
-                    RepeatingScheduleValue(startTime: 21600, value: baseRate + 0.1),
-                    RepeatingScheduleValue(startTime: 43200, value: baseRate + 0.05),
-                ]),
-                insulinSensitivitySchedule: InsulinSensitivitySchedule(unit: isfUnit, dailyItems: [
-                    RepeatingScheduleValue(startTime: 0, value: isf),
-                    RepeatingScheduleValue(startTime: 21600, value: isf - 5),
-                ]),
-                carbRatioSchedule: CarbRatioSchedule(unit: .gram(), dailyItems: [
-                    RepeatingScheduleValue(startTime: 0, value: carbRatio),
-                    RepeatingScheduleValue(startTime: 21600, value: carbRatio - 2),
-                ])
-            ))
+    static func preview(_ setting: TherapySetting) -> some View {
+        NavigationView {
+            TherapySettingHistoryView(therapySetting: setting, changes: TherapySettingHistoryFilter.filterToChanges(entries, for: setting))
         }
-        return settings
-    }
-
-    static let longHistoryProvider: SettingsHistoryProvider = {
-        return generateLongHistory()
     }
 
     static var previews: some View {
         Group {
-            NavigationView {
-                TherapySettingHistoryView(therapySetting: .basalRate, settingsProvider: longHistoryProvider)
-                    .navigationTitle("Basal Rates")
-                    .navigationBarTitleDisplayMode(.inline)
-            }
-            .previewDisplayName("Basal (Comparison)")
-
-            NavigationView {
-                TherapySettingHistoryView(therapySetting: .suspendThreshold, settingsProvider: longHistoryProvider)
-                    .navigationTitle("Suspend Threshold")
-                    .navigationBarTitleDisplayMode(.inline)
-            }
-            .previewDisplayName("Suspend Threshold")
-
-            NavigationView {
-                TherapySettingHistoryView(therapySetting: .deliveryLimits, settingsProvider: longHistoryProvider)
-                    .navigationTitle("Delivery Limits")
-                    .navigationBarTitleDisplayMode(.inline)
-            }
-            .previewDisplayName("Delivery Limits")
-
-            NavigationView {
-                TherapySettingHistoryView(therapySetting: .basalRate, settingsProvider: nil)
-                    .navigationTitle("Basal Rates")
-                    .navigationBarTitleDisplayMode(.inline)
-            }
-            .previewDisplayName("Empty State")
+            preview(.basalRate).previewDisplayName("Basal Rates")
+            preview(.insulinSensitivity).previewDisplayName("Insulin Sensitivities")
+            preview(.glucoseTargetRange).previewDisplayName("Correction Range")
+            preview(.deliveryLimits).previewDisplayName("Delivery Limits")
         }
         .environmentObject(DisplayGlucosePreference(displayGlucoseUnit: .milligramsPerDeciliter))
     }

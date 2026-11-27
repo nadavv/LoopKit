@@ -32,6 +32,13 @@ public struct TherapySettingsView: View {
         
     private let actionButton: ActionButton?
 
+    private enum Tab: Hashable {
+        case settings
+        case history
+    }
+
+    @State private var selectedTab: Tab = .settings
+
     public init(mode: SettingsPresentationMode,
                 viewModel: TherapySettingsViewModel,
                 actionButton: ActionButton? = nil) {
@@ -40,10 +47,46 @@ public struct TherapySettingsView: View {
         self.actionButton = actionButton
     }
         
+    @ViewBuilder
     public var body: some View {
-        content
+        if mode == .settings, let settingsProvider = viewModel.settingsProvider {
+            Group {
+                switch selectedTab {
+                case .settings:
+                    content
+                case .history:
+                    TherapySettingsHistoryListView(settings: historySettings, settingsProvider: settingsProvider)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Picker(LocalizedString("View", comment: "Therapy settings tab picker label"), selection: $selectedTab) {
+                        Text(LocalizedString("Settings", comment: "Therapy settings tab: editable settings")).tag(Tab.settings)
+                        Text(LocalizedString("History", comment: "Therapy settings tab: history of changes")).tag(Tab.history)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 240)
+                }
+            }
+        } else {
+            content
+        }
     }
-    
+
+    /// The settings listed in the History tab: the same ones, in the same order, as the cards.
+    private var historySettings: [TherapySetting] {
+        var settings: [TherapySetting] = [.suspendThreshold, .glucoseTargetRange, .preMealCorrectionRangeOverride]
+        if !viewModel.sensitivityOverridesEnabled {
+            settings.append(.workoutCorrectionRangeOverride)
+        }
+        settings += [.carbRatio, .basalRate, .deliveryLimits]
+        if viewModel.adultChildInsulinModelSelectionEnabled {
+            settings.append(.insulinModel)
+        }
+        settings.append(.insulinSensitivity)
+        return settings
+    }
+
     private var content: some View {
         CardList(title: Text(therapySettingsTitle), style: .sectioned(cardListSections), trailer: cardListTrailer)
     }
@@ -448,13 +491,8 @@ extension TherapySettingsView {
                 title: therapySetting.title,
                 descriptiveText: therapySetting.descriptiveText(appName: appName),
                 destination: { dismiss in
-                    EditorWithHistoryWrapper(
-                        showHistory: mode == .settings && viewModel.settingsProvider != nil && therapySetting == .basalRate,
-                        therapySetting: therapySetting,
-                        settingsProvider: viewModel.settingsProvider,
-                        editor: screen(for: therapySetting, dismiss: dismiss)
-                            .environment(\.dismissAction, dismiss)
-                    )
+                    screen(for: therapySetting, dismiss: dismiss)
+                        .environment(\.dismissAction, dismiss)
                 },
                 content: content
             )
@@ -632,30 +670,6 @@ public struct TherapySettingsView_Previews: PreviewProvider {
                 .previewDevice(PreviewDevice(rawValue: "iPhone SE 2"))
                 .previewDisplayName("SE light (Empty TherapySettings)")
                 .environmentObject(DisplayGlucosePreference(displayGlucoseUnit: .millimolesPerLiter))
-        }
-    }
-}
-
-struct EditorWithHistoryWrapper<Editor: View>: View {
-    let showHistory: Bool
-    let therapySetting: TherapySetting
-    let settingsProvider: SettingsHistoryProvider?
-    let editor: Editor
-
-    var body: some View {
-        if showHistory {
-            TabView {
-                editor.tag(0)
-                TherapySettingHistoryView(
-                    therapySetting: therapySetting,
-                    settingsProvider: settingsProvider
-                )
-                .tag(1)
-            }
-            .tabViewStyle(.page(indexDisplayMode: .always))
-            .indexViewStyle(.page(backgroundDisplayMode: .always))
-        } else {
-            editor
         }
     }
 }

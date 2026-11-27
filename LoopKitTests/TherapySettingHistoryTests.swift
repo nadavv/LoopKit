@@ -16,9 +16,11 @@ class TherapySettingHistoryFilterTests: XCTestCase {
     // schedule fields rather than the full struct on purpose.
 
     let mgdL = HKUnit(from: "mg/dL")
-    let mmolL = HKUnit(from: "mmol/L")
+    // Must carry glucose's molar mass (as the app's `HKUnit.millimolesPerLiter` does);
+    // a bare "mmol/L" is not convertible to mg/dL.
+    let mmolL = HKUnit.millimolesPerLiter
     let isfUnit = HKUnit(from: "mg/dL").unitDivided(by: .internationalUnit())
-    let isfUnitMmol = HKUnit(from: "mmol/L").unitDivided(by: .internationalUnit())
+    let isfUnitMmol = HKUnit.millimolesPerLiter.unitDivided(by: .internationalUnit())
 
     func daysAgo(_ n: Int) -> Date {
         Calendar.current.date(byAdding: .day, value: -n, to: Date())!
@@ -27,7 +29,7 @@ class TherapySettingHistoryFilterTests: XCTestCase {
     // MARK: - Empty Input
 
     func testFilterToChanges_emptyArray_returnsEmpty() {
-        let result = TherapySettingHistoryFilter.filterToChanges([], for: .basalRate)
+        let result = TherapySettingHistoryFilter.filterToChanges([TherapySettingsHistoryEntry](), for: .basalRate)
         XCTAssertTrue(result.isEmpty)
     }
 
@@ -146,13 +148,45 @@ class TherapySettingHistoryFilterTests: XCTestCase {
 
     // MARK: - Nil Values
 
-    func testFilterToChanges_nilToValue_detectedAsChange() {
+    func testFilterToChanges_snapshotsBeforeFirstConfigured_areDropped() {
         let settings = [
             StoredSettings(date: daysAgo(0), basalRateSchedule: basalSchedule(0.8)),
             StoredSettings(date: daysAgo(5), basalRateSchedule: nil),
         ]
         let result = TherapySettingHistoryFilter.filterToChanges(settings, for: .basalRate)
-        XCTAssertEqual(result.count, 2, "Going from nil to a value should be detected")
+        XCTAssertEqual(result.count, 1, "A snapshot from before the setting was configured is not a change")
+        XCTAssertEqual(result.first?.settings.basalRateSchedule, basalSchedule(0.8))
+    }
+
+    func testFilterToChanges_onboardingSnapshots_onlyRealChangesRemain() {
+        // Mirrors a fresh install: empty snapshots from onboarding, then the value is set and later edited.
+        let settings = [
+            StoredSettings(date: daysAgo(0), basalRateSchedule: basalSchedule(1.0)),
+            StoredSettings(date: daysAgo(1), basalRateSchedule: basalSchedule(1.2)),
+            StoredSettings(date: daysAgo(2), basalRateSchedule: basalSchedule(1.2)),
+            StoredSettings(date: daysAgo(3), basalRateSchedule: nil),
+            StoredSettings(date: daysAgo(4), basalRateSchedule: nil),
+        ]
+        let result = TherapySettingHistoryFilter.filterToChanges(settings, for: .basalRate)
+        XCTAssertEqual(result.count, 2)
+        XCTAssertTrue(result.allSatisfy { $0.settings.basalRateSchedule != nil }, "No empty entries should be shown")
+    }
+
+    func testFilterToChanges_nilBetweenValues_stillDetected() {
+        // A gap after the setting was first configured is real history and must be kept.
+        let settings = [
+            StoredSettings(date: daysAgo(0), basalRateSchedule: basalSchedule(0.8)),
+            StoredSettings(date: daysAgo(5), basalRateSchedule: nil),
+            StoredSettings(date: daysAgo(10), basalRateSchedule: basalSchedule(0.6)),
+        ]
+        let result = TherapySettingHistoryFilter.filterToChanges(settings, for: .basalRate)
+        XCTAssertEqual(result.count, 3)
+    }
+
+    func testHasValue_deliveryLimits_eitherFieldCounts() {
+        XCTAssertTrue(TherapySettingHistoryFilter.hasValue(StoredSettings(maximumBolus: 5), for: .deliveryLimits))
+        XCTAssertTrue(TherapySettingHistoryFilter.hasValue(StoredSettings(maximumBasalRatePerHour: 3), for: .deliveryLimits))
+        XCTAssertFalse(TherapySettingHistoryFilter.hasValue(StoredSettings(), for: .deliveryLimits))
     }
 
     func testFilterToChanges_valueToNil_detectedAsChange() {
@@ -314,6 +348,50 @@ class TherapySettingHistoryFilterTests: XCTestCase {
         ]
         let result = TherapySettingHistoryFilter.filterToChanges(settings, for: .basalRate)
         XCTAssertEqual(result.count, 2)
+        // Each value is dated when it was first recorded, not when it was last seen.
+        XCTAssertEqual(result[0].date, settings[1].date, "0.8 took effect 5 days ago")
+        XCTAssertEqual(result[1].date, settings[2].date)
+    }
+
+    func testFilterToChanges_unrelatedSnapshots_doNotMoveDates() {
+        // Basal set 20 days ago; later snapshots changed only other settings (e.g. app
+        // launches, pod changes, carb ratio edits).
+        let settings = [
+            StoredSettings(date: daysAgo(0), basalRateSchedule: basalSchedule(0.8), carbRatioSchedule: carbSchedule(9)),
+            StoredSettings(date: daysAgo(3), basalRateSchedule: basalSchedule(0.8), carbRatioSchedule: carbSchedule(10)),
+            StoredSettings(date: daysAgo(20), basalRateSchedule: basalSchedule(0.8), carbRatioSchedule: carbSchedule(10)),
+            StoredSettings(date: daysAgo(30), basalRateSchedule: basalSchedule(0.6), carbRatioSchedule: carbSchedule(10)),
+        ]
+        let basal = TherapySettingHistoryFilter.filterToChanges(settings, for: .basalRate)
+        XCTAssertEqual(basal.map(\.date), [settings[2].date, settings[3].date])
+        let carbRatio = TherapySettingHistoryFilter.filterToChanges(settings, for: .carbRatio)
+        XCTAssertEqual(carbRatio.map(\.date), [settings[0].date, settings[3].date])
+    }
+
+    func testFilterToChanges_earliestKnownFlag_comesFromOldestEntryOfRun() {
+        let entries = [
+            TherapySettingsHistoryEntry(settings: StoredSettings(date: daysAgo(0), basalRateSchedule: basalSchedule(0.9))),
+            TherapySettingsHistoryEntry(settings: StoredSettings(date: daysAgo(2), basalRateSchedule: basalSchedule(0.8))),
+            TherapySettingsHistoryEntry(settings: StoredSettings(date: daysAgo(6), basalRateSchedule: basalSchedule(0.8)), isEarliestKnown: true),
+        ]
+        let result = TherapySettingHistoryFilter.filterToChanges(entries, for: .basalRate)
+        XCTAssertEqual(result.map(\.isEarliestKnown), [false, true])
+        XCTAssertEqual(result[1].date, entries[2].date)
+    }
+
+    // MARK: - Time Zones
+
+    func testSettingChanged_timeZoneOnly_notAChange() {
+        let items = [RepeatingScheduleValue(startTime: 0, value: 0.8)]
+        let home = BasalRateSchedule(dailyItems: items, timeZone: TimeZone(secondsFromGMT: 7200))
+        let travel = BasalRateSchedule(dailyItems: items, timeZone: TimeZone(secondsFromGMT: -18000))
+        XCTAssertFalse(TherapySettingHistoryFilter.settingChanged(from: StoredSettings(basalRateSchedule: home),
+                                                                  to: StoredSettings(basalRateSchedule: travel), for: .basalRate))
+
+        let carbHome = CarbRatioSchedule(unit: .gram(), dailyItems: [RepeatingScheduleValue(startTime: 0, value: 10)], timeZone: TimeZone(secondsFromGMT: 7200))
+        let carbTravel = CarbRatioSchedule(unit: .gram(), dailyItems: [RepeatingScheduleValue(startTime: 0, value: 10)], timeZone: TimeZone(secondsFromGMT: -18000))
+        XCTAssertFalse(TherapySettingHistoryFilter.settingChanged(from: StoredSettings(carbRatioSchedule: carbHome),
+                                                                  to: StoredSettings(carbRatioSchedule: carbTravel), for: .carbRatio))
     }
 
     // MARK: - Schedule Entry Count Changes
@@ -366,342 +444,4 @@ class TherapySettingHistoryFilterTests: XCTestCase {
         StoredInsulinModel(modelType: .rapidChild, delay: 600, actionDuration: 21600, peakActivity: 10800)
     }
 
-    // MARK: - Trend Analysis: Direction Detection
-
-    func testAnalyzeTrend_singleEntry_returnsNil() {
-        let changes = [TherapySettingChange(date: daysAgo(0), settings: StoredSettings(basalRateSchedule: basalSchedule(0.8)))]
-        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .basalRate)
-        XCTAssertNil(result, "Need at least 2 data points for a trend")
-    }
-
-    func testAnalyzeTrend_empty_returnsNil() {
-        let result = TherapySettingHistoryFilter.analyzeTrend([], for: .basalRate)
-        XCTAssertNil(result)
-    }
-
-    func testAnalyzeTrend_increasingBasal_detectedAsIncreasing() {
-        let changes = [
-            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(basalRateSchedule: basalSchedule(1.0))),
-            TherapySettingChange(date: daysAgo(10), settings: StoredSettings(basalRateSchedule: basalSchedule(0.9))),
-            TherapySettingChange(date: daysAgo(20), settings: StoredSettings(basalRateSchedule: basalSchedule(0.8))),
-            TherapySettingChange(date: daysAgo(30), settings: StoredSettings(basalRateSchedule: basalSchedule(0.7))),
-        ]
-        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .basalRate)
-        XCTAssertNotNil(result)
-        XCTAssertEqual(result?.direction, .increasing)
-        XCTAssertTrue(result!.percentChange > 0)
-    }
-
-    func testAnalyzeTrend_decreasingCarbRatio_detectedAsDecreasing() {
-        let changes = [
-            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(carbRatioSchedule: carbSchedule(8))),
-            TherapySettingChange(date: daysAgo(10), settings: StoredSettings(carbRatioSchedule: carbSchedule(10))),
-            TherapySettingChange(date: daysAgo(20), settings: StoredSettings(carbRatioSchedule: carbSchedule(12))),
-            TherapySettingChange(date: daysAgo(30), settings: StoredSettings(carbRatioSchedule: carbSchedule(14))),
-        ]
-        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .carbRatio)
-        XCTAssertNotNil(result)
-        XCTAssertEqual(result?.direction, .decreasing)
-        XCTAssertTrue(result!.percentChange < 0)
-    }
-
-    func testAnalyzeTrend_stableValues_detectedAsStable() {
-        let changes = [
-            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(suspendThreshold: GlucoseThreshold(unit: mgdL, value: 70))),
-            TherapySettingChange(date: daysAgo(10), settings: StoredSettings(suspendThreshold: GlucoseThreshold(unit: mgdL, value: 70))),
-            TherapySettingChange(date: daysAgo(20), settings: StoredSettings(suspendThreshold: GlucoseThreshold(unit: mgdL, value: 70))),
-        ]
-        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .suspendThreshold)
-        XCTAssertNotNil(result)
-        XCTAssertEqual(result?.direction, .stable)
-    }
-
-    func testAnalyzeTrend_fluctuating_detectedAsFluctuating() {
-        let changes = [
-            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(maximumBasalRatePerHour: 5.0)),
-            TherapySettingChange(date: daysAgo(5), settings: StoredSettings(maximumBasalRatePerHour: 3.0)),
-            TherapySettingChange(date: daysAgo(10), settings: StoredSettings(maximumBasalRatePerHour: 5.5)),
-            TherapySettingChange(date: daysAgo(15), settings: StoredSettings(maximumBasalRatePerHour: 3.0)),
-            TherapySettingChange(date: daysAgo(20), settings: StoredSettings(maximumBasalRatePerHour: 4.5)),
-        ]
-        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .deliveryLimits)
-        XCTAssertNotNil(result)
-        XCTAssertEqual(result?.direction, .fluctuating)
-    }
-
-    // MARK: - Trend Analysis: Percent Change
-
-    func testAnalyzeTrend_percentChange_calculatedCorrectly() {
-        let changes = [
-            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(basalRateSchedule: basalSchedule(1.0))),
-            TherapySettingChange(date: daysAgo(30), settings: StoredSettings(basalRateSchedule: basalSchedule(0.5))),
-        ]
-        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .basalRate)
-        XCTAssertNotNil(result)
-        // total() for basalSchedule(1.0) = 1.0*12 + 1.1*12 = 25.2
-        // total() for basalSchedule(0.5) = 0.5*12 + 0.6*12 = 13.2
-        // percent = (25.2 - 13.2) / 13.2 * 100 ≈ 90.9%
-        XCTAssertTrue(result!.percentChange > 80)
-        XCTAssertTrue(result!.percentChange < 100)
-    }
-
-    func testAnalyzeTrend_spanDays_calculatedCorrectly() {
-        let changes = [
-            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(basalRateSchedule: basalSchedule(1.0))),
-            TherapySettingChange(date: daysAgo(45), settings: StoredSettings(basalRateSchedule: basalSchedule(0.8))),
-        ]
-        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .basalRate)
-        XCTAssertNotNil(result)
-        XCTAssertTrue(result!.spanDays >= 44 && result!.spanDays <= 45, "Span should be approximately 45 days")
-        XCTAssertEqual(result?.dataPoints, 2)
-    }
-
-    // MARK: - Trend Analysis: Representative Value Extraction
-
-    func testExtractRepresentativeValue_basalRate_returnsTotal() {
-        let settings = StoredSettings(basalRateSchedule: basalSchedule(1.0))
-        let value = TherapySettingHistoryFilter.extractRepresentativeValue(from: settings, for: .basalRate)
-        XCTAssertNotNil(value)
-        // basalSchedule(1.0) = two items: 0.0->1.0, 43200->1.1
-        // total = 1.0 * 12hrs + 1.1 * 12hrs = 25.2
-        XCTAssertEqual(value!, 25.2, accuracy: 0.01)
-    }
-
-    func testExtractRepresentativeValue_carbRatio_returnsAverage() {
-        let schedule = CarbRatioSchedule(unit: .gram(), dailyItems: [
-            RepeatingScheduleValue(startTime: 0, value: 10),
-            RepeatingScheduleValue(startTime: 43200, value: 14),
-        ])
-        let settings = StoredSettings(carbRatioSchedule: schedule)
-        let value = TherapySettingHistoryFilter.extractRepresentativeValue(from: settings, for: .carbRatio)
-        XCTAssertNotNil(value)
-        XCTAssertEqual(value!, 12.0, accuracy: 0.01)
-    }
-
-    func testExtractRepresentativeValue_suspendThreshold_returnsValue() {
-        let settings = StoredSettings(suspendThreshold: GlucoseThreshold(unit: mgdL, value: 70))
-        let value = TherapySettingHistoryFilter.extractRepresentativeValue(from: settings, for: .suspendThreshold)
-        XCTAssertEqual(value, 70.0)
-    }
-
-    func testExtractRepresentativeValue_deliveryLimits_returnsMaxBasal() {
-        let settings = StoredSettings(maximumBasalRatePerHour: 5.0, maximumBolus: 10.0)
-        let value = TherapySettingHistoryFilter.extractRepresentativeValue(from: settings, for: .deliveryLimits)
-        XCTAssertEqual(value, 5.0)
-    }
-
-    func testExtractRepresentativeValue_nilSchedule_returnsNil() {
-        let settings = StoredSettings()
-        XCTAssertNil(TherapySettingHistoryFilter.extractRepresentativeValue(from: settings, for: .basalRate))
-        XCTAssertNil(TherapySettingHistoryFilter.extractRepresentativeValue(from: settings, for: .carbRatio))
-        XCTAssertNil(TherapySettingHistoryFilter.extractRepresentativeValue(from: settings, for: .suspendThreshold))
-    }
-
-    func testExtractRepresentativeValue_insulinModel_returnsNil() {
-        let settings = StoredSettings(defaultRapidActingModel: rapidAdultModel)
-        let value = TherapySettingHistoryFilter.extractRepresentativeValue(from: settings, for: .insulinModel)
-        XCTAssertNil(value, "Insulin model is categorical, not numeric")
-    }
-
-    func testAnalyzeTrend_insulinModel_returnsNil() {
-        let changes = [
-            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(defaultRapidActingModel: rapidAdultModel)),
-            TherapySettingChange(date: daysAgo(10), settings: StoredSettings(defaultRapidActingModel: rapidChildModel)),
-        ]
-        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .insulinModel)
-        XCTAssertNil(result, "Categorical settings can't have numeric trends")
-    }
-
-    // MARK: - Trend Analysis: Glucose Target Range
-
-    func testExtractRepresentativeValue_glucoseTargetRange_returnsAverageMidpoint() {
-        let schedule = GlucoseRangeSchedule(unit: mgdL, dailyItems: [
-            RepeatingScheduleValue(startTime: 0, value: DoubleRange(minValue: 100, maxValue: 120)),
-            RepeatingScheduleValue(startTime: 43200, value: DoubleRange(minValue: 90, maxValue: 110)),
-        ])
-        let settings = StoredSettings(glucoseTargetRangeSchedule: schedule)
-        let value = TherapySettingHistoryFilter.extractRepresentativeValue(from: settings, for: .glucoseTargetRange)
-        XCTAssertNotNil(value)
-        // midpoints: 110, 100 -> average 105
-        XCTAssertEqual(value!, 105.0, accuracy: 0.01)
-    }
-
-    func testAnalyzeTrend_loweringGlucoseTargetMidpoint_detectedAsDecreasing() {
-        let changes = [
-            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(glucoseTargetRangeSchedule: glucoseSchedule(low: 90, high: 100))),
-            TherapySettingChange(date: daysAgo(10), settings: StoredSettings(glucoseTargetRangeSchedule: glucoseSchedule(low: 95, high: 110))),
-            TherapySettingChange(date: daysAgo(20), settings: StoredSettings(glucoseTargetRangeSchedule: glucoseSchedule(low: 100, high: 120))),
-        ]
-        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .glucoseTargetRange)
-        XCTAssertNotNil(result)
-        XCTAssertEqual(result?.direction, .decreasing)
-    }
-
-    // MARK: - Trend Analysis: Cross-Unit Equivalence
-    //
-    // These tests guard against the bug where snapshots stored in different
-    // glucose units (mg/dL vs mmol/L) are compared as raw doubles, producing
-    // a nonsense trend. After unit canonicalization, equivalent values should
-    // yield a near-zero percent change.
-
-    func testAnalyzeTrend_suspendThreshold_unitMismatch_reportsStable() {
-        // 3.9 mmol/L ≈ 70.27 mg/dL — equivalent values, different units.
-        let changes = [
-            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(
-                suspendThreshold: GlucoseThreshold(unit: mgdL, value: 70))),
-            TherapySettingChange(date: daysAgo(30), settings: StoredSettings(
-                suspendThreshold: GlucoseThreshold(unit: mmolL, value: 3.9))),
-        ]
-        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .suspendThreshold)
-        XCTAssertNotNil(result)
-        XCTAssertEqual(result!.percentChange, 0, accuracy: 1.0,
-                       "Equivalent thresholds in different units should yield ~0% change")
-    }
-
-    func testAnalyzeTrend_glucoseTargetRange_unitMismatch_reportsStable() {
-        // 5.0–6.1 mmol/L ≈ 90–110 mg/dL.
-        let mgdLSchedule = GlucoseRangeSchedule(unit: mgdL, dailyItems: [
-            RepeatingScheduleValue(startTime: 0, value: DoubleRange(minValue: 90, maxValue: 110)),
-        ])
-        let mmolSchedule = GlucoseRangeSchedule(unit: mmolL, dailyItems: [
-            RepeatingScheduleValue(startTime: 0, value: DoubleRange(minValue: 5.0, maxValue: 6.1)),
-        ])
-        let changes = [
-            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(glucoseTargetRangeSchedule: mgdLSchedule)),
-            TherapySettingChange(date: daysAgo(30), settings: StoredSettings(glucoseTargetRangeSchedule: mmolSchedule)),
-        ]
-        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .glucoseTargetRange)
-        XCTAssertNotNil(result)
-        XCTAssertEqual(result!.percentChange, 0, accuracy: 2.0,
-                       "Equivalent target ranges in different units should yield a small percent change")
-    }
-
-    // MARK: - Trend Analysis: Magnitude Floor
-    //
-    // Guards against tiny non-zero `oldest` values producing absurd percent
-    // changes (e.g. 0.025 U/hr basal bumping to 0.5 U/hr would naively yield
-    // 1900%+). The trend should either return nil or report a bounded change.
-
-    func testAnalyzeTrend_tinyOldestBasal_doesNotReportAbsurdPercentChange() {
-        // Single-segment schedules so total() = rate * 24h, mirroring the
-        // pathological 0.025 -> 0.5 U/hr scenario directly.
-        let tinySchedule = BasalRateSchedule(dailyItems: [
-            RepeatingScheduleValue(startTime: 0, value: 0.025),
-        ])
-        let normalSchedule = BasalRateSchedule(dailyItems: [
-            RepeatingScheduleValue(startTime: 0, value: 0.5),
-        ])
-        let changes = [
-            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(basalRateSchedule: normalSchedule)),
-            TherapySettingChange(date: daysAgo(30), settings: StoredSettings(basalRateSchedule: tinySchedule)),
-        ]
-        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .basalRate)
-        if let result = result {
-            XCTAssertLessThan(abs(result.percentChange), 1000,
-                              "Tiny oldest basal must not produce a 1900%+ percent change")
-        }
-    }
-
-    // MARK: - Trend Analysis: Time-Weighted Schedule Averages
-    //
-    // Guards against the bug where adding/removing schedule cut-points without
-    // changing actual delivery moved the reported representative value (because
-    // the mean was unweighted across items). With time-weighted averaging,
-    // identical delivery should yield identical representative values.
-
-    func testAnalyzeTrend_carbRatio_segmentSplitWithSameDelivery_reportsStable() {
-        // Snapshot A: 00:00–08:00 @ 10, 08:00–24:00 @ 8
-        //   true daily avg = (10*8 + 8*16) / 24 = 8.667
-        let scheduleA = CarbRatioSchedule(unit: .gram(), dailyItems: [
-            RepeatingScheduleValue(startTime: 0, value: 10),
-            RepeatingScheduleValue(startTime: TimeInterval(hours: 8), value: 8),
-        ])
-        // Snapshot B: 00:00–08:00 @ 10, 08:00–16:00 @ 8, 16:00–24:00 @ 8
-        //   same delivery as A, just an extra cut-point at 16:00
-        //   true daily avg = (10*8 + 8*8 + 8*8) / 24 = 8.667
-        let scheduleB = CarbRatioSchedule(unit: .gram(), dailyItems: [
-            RepeatingScheduleValue(startTime: 0, value: 10),
-            RepeatingScheduleValue(startTime: TimeInterval(hours: 8), value: 8),
-            RepeatingScheduleValue(startTime: TimeInterval(hours: 16), value: 8),
-        ])
-
-        // Naive unweighted: A = 9.0, B = 8.667 → ~3.7% change.
-        // Time-weighted: A = B = 8.667 → 0% change.
-        let valueA = TherapySettingHistoryFilter.extractRepresentativeValue(
-            from: StoredSettings(carbRatioSchedule: scheduleA), for: .carbRatio)
-        let valueB = TherapySettingHistoryFilter.extractRepresentativeValue(
-            from: StoredSettings(carbRatioSchedule: scheduleB), for: .carbRatio)
-        XCTAssertNotNil(valueA)
-        XCTAssertNotNil(valueB)
-        XCTAssertEqual(valueA!, 8.6667, accuracy: 0.001)
-        XCTAssertEqual(valueB!, 8.6667, accuracy: 0.001)
-
-        let changes = [
-            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(carbRatioSchedule: scheduleB)),
-            TherapySettingChange(date: daysAgo(30), settings: StoredSettings(carbRatioSchedule: scheduleA)),
-        ]
-        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .carbRatio)
-        XCTAssertNotNil(result)
-        XCTAssertEqual(result!.percentChange, 0, accuracy: 0.01,
-                       "Identical delivery split across different cut-points must yield ~0% change")
-        XCTAssertEqual(result?.direction, .stable)
-    }
-
-    func testAnalyzeTrend_insulinSensitivity_unitMismatch_reportsStable() {
-        // 50 mg/dL/U ≈ 2.775 mmol/L/U.
-        let mgdLISF = InsulinSensitivitySchedule(unit: isfUnit, dailyItems: [
-            RepeatingScheduleValue(startTime: 0, value: 50),
-        ])
-        let mmolISF = InsulinSensitivitySchedule(unit: isfUnitMmol, dailyItems: [
-            RepeatingScheduleValue(startTime: 0, value: 2.775),
-        ])
-        let changes = [
-            TherapySettingChange(date: daysAgo(0), settings: StoredSettings(insulinSensitivitySchedule: mgdLISF)),
-            TherapySettingChange(date: daysAgo(30), settings: StoredSettings(insulinSensitivitySchedule: mmolISF)),
-        ]
-        let result = TherapySettingHistoryFilter.analyzeTrend(changes, for: .insulinSensitivity)
-        XCTAssertNotNil(result)
-        XCTAssertEqual(result!.percentChange, 0, accuracy: 1.0,
-                       "Equivalent ISF in different units should yield a small percent change")
-    }
-
-    // MARK: - Canonical mg/dL Output From mmol/L Inputs
-    //
-    // The view layer (see file header in `TherapySettingHistoryFilter`) formats
-    // glucose-related representative values as mg/dL. These tests pin down that
-    // contract directly: an mmol/L-stored snapshot must surface a canonical
-    // mg/dL magnitude (e.g. ~70, not 3.9) from `extractRepresentativeValue`.
-
-    func testExtractRepresentativeValue_suspendThreshold_mmolLInput_returnsCanonicalMgdL() {
-        let settings = StoredSettings(suspendThreshold: GlucoseThreshold(unit: mmolL, value: 3.9))
-        let value = TherapySettingHistoryFilter.extractRepresentativeValue(from: settings, for: .suspendThreshold)
-        XCTAssertNotNil(value)
-        // 3.9 mmol/L ≈ 70.27 mg/dL — must surface the mg/dL magnitude, not the raw 3.9.
-        XCTAssertEqual(value!, 70.27, accuracy: 0.5,
-                       "mmol/L threshold must be canonicalized to mg/dL")
-    }
-
-    func testExtractRepresentativeValue_glucoseTargetRange_mmolLInput_returnsCanonicalMgdL() {
-        let schedule = GlucoseRangeSchedule(unit: mmolL, dailyItems: [
-            RepeatingScheduleValue(startTime: 0, value: DoubleRange(minValue: 5.0, maxValue: 6.1)),
-        ])
-        let settings = StoredSettings(glucoseTargetRangeSchedule: schedule)
-        let value = TherapySettingHistoryFilter.extractRepresentativeValue(from: settings, for: .glucoseTargetRange)
-        XCTAssertNotNil(value)
-        // 5.0–6.1 mmol/L ≈ 90.1–109.9 mg/dL → midpoint ≈ 100.
-        XCTAssertEqual(value!, 100.0, accuracy: 1.0,
-                       "mmol/L target range must be canonicalized to a mg/dL midpoint")
-    }
-
-    func testExtractRepresentativeValue_insulinSensitivity_mmolLInput_returnsCanonicalMgdLPerUnit() {
-        let schedule = InsulinSensitivitySchedule(unit: isfUnitMmol, dailyItems: [
-            RepeatingScheduleValue(startTime: 0, value: 2.775),
-        ])
-        let settings = StoredSettings(insulinSensitivitySchedule: schedule)
-        let value = TherapySettingHistoryFilter.extractRepresentativeValue(from: settings, for: .insulinSensitivity)
-        XCTAssertNotNil(value)
-        // 2.775 mmol/L/U ≈ 50 mg/dL/U.
-        XCTAssertEqual(value!, 50.0, accuracy: 1.0,
-                       "mmol/L/U ISF must be canonicalized to mg/dL/U")
-    }
 }

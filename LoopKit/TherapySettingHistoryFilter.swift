@@ -4,119 +4,116 @@
 //
 //  Copyright © 2026 LoopKit Authors. All rights reserved.
 //
-//  Canonical units for representative values
-//  -----------------------------------------
-//  `extractRepresentativeValue` returns a `Double` whose unit is fixed by the
-//  `TherapySetting`, regardless of how the value was stored on disk. This lets
-//  trend math (averages, percent change) compare snapshots that were captured
-//  while the user's display preference was different (e.g. one saved as mmol/L,
-//  another as mg/dL). All glucose-related values are canonicalized to mg/dL
-//  (matching `StoredSettings.codingGlucoseUnit`):
-//
-//    - .suspendThreshold      → mg/dL
-//    - .glucoseTargetRange    → mg/dL (midpoint of the range)
-//    - .insulinSensitivity    → mg/dL/U
-//    - .basalRate             → U/day (total daily basal)
-//    - .carbRatio             → g/U   (average across the schedule)
-//    - .deliveryLimits        → U/hr  (maximum basal rate per hour)
-//
-//  The view layer (see `TherapySettingHistoryView.formatTrendValue`) relies on
-//  this contract to know what unit to format from. Keep them in sync.
-//
 
 import Foundation
 import HealthKit
 
+/// One distinct value of a single therapy setting, as shown in the history UI.
 public struct TherapySettingChange {
+    /// When this value took effect: the date of the oldest history entry holding it.
     public let date: Date
     public let settings: StoredSettings
+    /// True when the value may have been set before `date`: it was recovered from
+    /// Loop's short-lived settings cache, so the real start date is unknown and the
+    /// UI should say "on or before".
+    public let isEarliestKnown: Bool
 
-    public init(date: Date, settings: StoredSettings) {
+    public init(date: Date, settings: StoredSettings, isEarliestKnown: Bool = false) {
         self.date = date
         self.settings = settings
-    }
-}
-
-public enum TrendDirection: String {
-    case increasing
-    case decreasing
-    case stable
-    case fluctuating
-}
-
-public struct TrendAnalysis {
-    public let direction: TrendDirection
-    public let percentChange: Double
-    public let oldestValue: Double
-    public let newestValue: Double
-    public let dataPoints: Int
-    public let spanDays: Int
-
-    public init(direction: TrendDirection, percentChange: Double, oldestValue: Double, newestValue: Double, dataPoints: Int, spanDays: Int) {
-        self.direction = direction
-        self.percentChange = percentChange
-        self.oldestValue = oldestValue
-        self.newestValue = newestValue
-        self.dataPoints = dataPoints
-        self.spanDays = spanDays
+        self.isEarliestKnown = isEarliestKnown
     }
 }
 
 public enum TherapySettingHistoryFilter {
 
-    // MARK: - Filtering
-
-    /// Reduces a sequence of `StoredSettings` snapshots to the points at which the given
-    /// `TherapySetting` changed.
+    /// Reduces history entries to the distinct values of one therapy setting.
     ///
     /// - Parameters:
-    ///   - allSettings: Snapshots in any order. The function defensively sorts them
-    ///     newest-first internally, so callers do not need to guarantee ordering. (For
-    ///     best performance, callers should still pass newest-first when convenient,
-    ///     since that avoids a re-sort.)
-    ///   - therapySetting: The setting whose change history is being extracted.
-    /// - Returns: A list of `TherapySettingChange` values, ordered newest-first. Each
-    ///   `.date` is the time at which that distinct value was first observed (i.e. the
-    ///   timestamp of the snapshot in which the value differs from the next-newer one).
+    ///   - entries: History entries in any order.
+    ///   - therapySetting: The setting whose history is being extracted.
+    /// - Returns: One `TherapySettingChange` per run of consecutive entries holding the
+    ///   same value, newest-first. Each is dated by the *oldest* entry in its run, i.e.
+    ///   when that value was first recorded, not when it was last seen.
     ///
-    /// The companion trend functions (e.g. `analyzeTrend`) likewise rely on
-    /// newest-first ordering — they treat `first` as the newest data point and `last`
-    /// as the oldest.
-    public static func filterToChanges(_ allSettings: [StoredSettings], for therapySetting: TherapySetting) -> [TherapySettingChange] {
-        guard !allSettings.isEmpty else { return [] }
+    /// Entries recorded before the setting was first configured (no value yet) are
+    /// dropped: they are not a change. A value that is removed later (value → nil) is
+    /// real history and is kept.
+    public static func filterToChanges(_ entries: [TherapySettingsHistoryEntry], for therapySetting: TherapySetting) -> [TherapySettingChange] {
+        var sorted = entries.sorted { $0.date > $1.date }
 
-        // Defensively sort newest-first so the rest of this function — and any
-        // downstream trend analysis — can rely on the ordering contract regardless
-        // of what the caller passed in.
-        let sorted = allSettings.sorted { $0.date > $1.date }
+        if let oldestConfiguredIndex = sorted.lastIndex(where: { hasValue($0.settings, for: therapySetting) }) {
+            sorted.removeSubrange(sorted.index(after: oldestConfiguredIndex)...)
+        } else if let newest = sorted.first {
+            // Never configured: a single entry, so the UI can show "Not set".
+            return [TherapySettingChange(date: newest.date, settings: newest.settings, isEarliestKnown: newest.isEarliestKnown)]
+        } else {
+            return []
+        }
 
         var result: [TherapySettingChange] = []
+        var runNewest = sorted[0]
+        var runOldest = sorted[0]
 
-        for (index, settings) in sorted.enumerated() {
-            if index == 0 {
-                result.append(TherapySettingChange(date: settings.date, settings: settings))
-                continue
+        for entry in sorted.dropFirst() {
+            if settingChanged(from: runOldest.settings, to: entry.settings, for: therapySetting) {
+                result.append(TherapySettingChange(date: runOldest.date, settings: runNewest.settings, isEarliestKnown: runOldest.isEarliestKnown))
+                runNewest = entry
             }
-
-            let moreRecent = sorted[index - 1]
-            if settingChanged(from: moreRecent, to: settings, for: therapySetting) {
-                result.append(TherapySettingChange(date: settings.date, settings: settings))
-            }
+            runOldest = entry
         }
+        result.append(TherapySettingChange(date: runOldest.date, settings: runNewest.settings, isEarliestKnown: runOldest.isEarliestKnown))
 
         return result
     }
 
+    /// Convenience for plain snapshots (e.g. tests and previews).
+    public static func filterToChanges(_ settings: [StoredSettings], for therapySetting: TherapySetting) -> [TherapySettingChange] {
+        filterToChanges(settings.map { TherapySettingsHistoryEntry(settings: $0) }, for: therapySetting)
+    }
+
+    /// Whether the snapshot holds a configured value for the given setting.
+    public static func hasValue(_ settings: StoredSettings, for therapySetting: TherapySetting) -> Bool {
+        switch therapySetting {
+        case .basalRate:
+            return settings.basalRateSchedule != nil
+        case .carbRatio:
+            return settings.carbRatioSchedule != nil
+        case .insulinSensitivity:
+            return settings.insulinSensitivitySchedule != nil
+        case .glucoseTargetRange:
+            return settings.glucoseTargetRangeSchedule != nil
+        case .suspendThreshold:
+            return settings.suspendThreshold != nil
+        case .deliveryLimits:
+            return settings.maximumBasalRatePerHour != nil || settings.maximumBolus != nil
+        case .insulinModel:
+            return settings.defaultRapidActingModel != nil
+        case .preMealCorrectionRangeOverride:
+            return settings.preMealTargetRange != nil
+        case .workoutCorrectionRangeOverride:
+            return settings.workoutTargetRange != nil
+        case .none:
+            return false
+        }
+    }
+
+    /// Whether the given setting's value differs between two snapshots.
+    ///
+    /// Schedules are compared by their unit and items only. A schedule's `timeZone` is
+    /// not part of the comparison: travel or a daylight-saving sync changes it without
+    /// changing the user's therapy, and must not show up as a change.
     public static func settingChanged(from a: StoredSettings, to b: StoredSettings, for therapySetting: TherapySetting) -> Bool {
         switch therapySetting {
         case .basalRate:
-            return a.basalRateSchedule != b.basalRateSchedule
+            return a.basalRateSchedule?.items != b.basalRateSchedule?.items
         case .carbRatio:
-            return a.carbRatioSchedule != b.carbRatioSchedule
+            return !sameSchedule(a.carbRatioSchedule, b.carbRatioSchedule)
         case .insulinSensitivity:
-            return a.insulinSensitivitySchedule != b.insulinSensitivitySchedule
+            return !sameSchedule(a.insulinSensitivitySchedule, b.insulinSensitivitySchedule)
         case .glucoseTargetRange:
-            return a.glucoseTargetRangeSchedule != b.glucoseTargetRangeSchedule
+            return a.glucoseTargetRangeSchedule?.unit != b.glucoseTargetRangeSchedule?.unit
+                || a.glucoseTargetRangeSchedule?.items != b.glucoseTargetRangeSchedule?.items
         case .suspendThreshold:
             return a.suspendThreshold != b.suspendThreshold
         case .deliveryLimits:
@@ -133,154 +130,25 @@ public enum TherapySettingHistoryFilter {
         }
     }
 
-    // MARK: - Trend Analysis
+    /// The therapy settings that have a history.
+    public static let trackedSettings: [TherapySetting] = [
+        .suspendThreshold,
+        .glucoseTargetRange,
+        .preMealCorrectionRangeOverride,
+        .workoutCorrectionRangeOverride,
+        .carbRatio,
+        .basalRate,
+        .deliveryLimits,
+        .insulinModel,
+        .insulinSensitivity,
+    ]
 
-    public static func analyzeTrend(_ changes: [TherapySettingChange], for therapySetting: TherapySetting) -> TrendAnalysis? {
-        guard changes.count >= 2 else { return nil }
-
-        let dataPoints: [(date: Date, value: Double)] = changes.compactMap { change in
-            guard let value = extractRepresentativeValue(from: change.settings, for: therapySetting) else { return nil }
-            return (change.date, value)
-        }
-
-        guard dataPoints.count >= 2 else { return nil }
-
-        let newest = dataPoints.first!
-        let oldest = dataPoints.last!
-
-        let spanDays = max(1, Calendar.current.dateComponents([.day], from: oldest.date, to: newest.date).day ?? 1)
-
-        guard oldest.value != 0 else { return nil }
-
-        // Magnitude floor: tiny non-zero `oldest` values (e.g. a 0.025 U/hr basal
-        // bumping to 0.5) produce huge percent changes (1900%+) that read as noise
-        // in the trend banner. When the oldest value is below a per-setting
-        // epsilon, surface the data points but suppress the misleading percentage.
-        if abs(oldest.value) < epsilon(for: therapySetting) {
-            return TrendAnalysis(
-                direction: .fluctuating,
-                percentChange: 0,
-                oldestValue: oldest.value,
-                newestValue: newest.value,
-                dataPoints: dataPoints.count,
-                spanDays: spanDays
-            )
-        }
-
-        let percentChange = ((newest.value - oldest.value) / oldest.value) * 100
-
-        var increases = 0
-        var decreases = 0
-        for i in 0..<(dataPoints.count - 1) {
-            let diff = dataPoints[i].value - dataPoints[i + 1].value
-            if diff > 0.001 { increases += 1 }
-            else if diff < -0.001 { decreases += 1 }
-        }
-
-        let total = increases + decreases
-        let direction: TrendDirection
-        if total == 0 || abs(percentChange) < 2 {
-            direction = .stable
-        } else if Double(increases) / Double(total) >= 0.7 {
-            direction = .increasing
-        } else if Double(decreases) / Double(total) >= 0.7 {
-            direction = .decreasing
-        } else {
-            direction = .fluctuating
-        }
-
-        return TrendAnalysis(
-            direction: direction,
-            percentChange: percentChange,
-            oldestValue: oldest.value,
-            newestValue: newest.value,
-            dataPoints: dataPoints.count,
-            spanDays: spanDays
-        )
+    /// Whether any tracked therapy setting differs between two snapshots.
+    public static func anyTherapySettingChanged(from a: StoredSettings, to b: StoredSettings) -> Bool {
+        trackedSettings.contains { settingChanged(from: a, to: b, for: $0) }
     }
 
-    /// Per-setting magnitude floor below which a percent-change calculation is
-    /// considered too noisy to report. Values are expressed in each setting's
-    /// canonical trend unit (see file header) — basal in U/day, ISF/threshold/
-    /// target in mg/dL, etc.
-    private static func epsilon(for therapySetting: TherapySetting) -> Double {
-        switch therapySetting {
-        case .basalRate:
-            // Representative value here is total daily basal (U/day). The spec's
-            // 0.05 U/hr floor translates to 0.05 * 24 = 1.2 U/day.
-            return 1.2
-        case .carbRatio:
-            return 1.0
-        case .insulinSensitivity:
-            return 5.0
-        case .glucoseTargetRange:
-            return 40.0
-        case .suspendThreshold:
-            return 40.0
-        default:
-            return 0.001
-        }
-    }
-
-    public static func extractRepresentativeValue(from settings: StoredSettings, for therapySetting: TherapySetting) -> Double? {
-        switch therapySetting {
-        case .basalRate:
-            return settings.basalRateSchedule?.total()
-        case .carbRatio:
-            guard let items = settings.carbRatioSchedule?.items, !items.isEmpty else { return nil }
-            return timeWeightedAverage(items: items) { $0 }
-        case .insulinSensitivity:
-            // Canonicalize to mg/dL/U so trends across snapshots with different
-            // stored units compare apples-to-apples.
-            guard let schedule = settings.insulinSensitivitySchedule, !schedule.items.isEmpty else { return nil }
-            let canonicalISFUnit = HKUnit.milligramsPerDeciliter.unitDivided(by: .internationalUnit())
-            let storedUnit = schedule.unit
-            return timeWeightedAverage(items: schedule.items) { value in
-                HKQuantity(unit: storedUnit, doubleValue: value).doubleValue(for: canonicalISFUnit)
-            }
-        case .glucoseTargetRange:
-            // Canonicalize each endpoint to mg/dL, then time-weighted-average
-            // the midpoints across the schedule.
-            guard let schedule = settings.glucoseTargetRangeSchedule, !schedule.items.isEmpty else { return nil }
-            let storedUnit = schedule.unit
-            let canonicalUnit = HKUnit.milligramsPerDeciliter
-            return timeWeightedAverage(items: schedule.items) { range in
-                let low = HKQuantity(unit: storedUnit, doubleValue: range.minValue).doubleValue(for: canonicalUnit)
-                let high = HKQuantity(unit: storedUnit, doubleValue: range.maxValue).doubleValue(for: canonicalUnit)
-                return (low + high) / 2.0
-            }
-        case .suspendThreshold:
-            // Canonicalize to mg/dL using the threshold's own stored unit.
-            guard let threshold = settings.suspendThreshold else { return nil }
-            return HKQuantity(unit: threshold.unit, doubleValue: threshold.value).doubleValue(for: .milligramsPerDeciliter)
-        case .deliveryLimits:
-            return settings.maximumBasalRatePerHour
-        default:
-            return nil
-        }
-    }
-
-    /// Computes a time-weighted average over a daily schedule's items by mapping each
-    /// item's value to a `Double` (typically applying a unit canonicalization), then
-    /// weighting by the segment's duration. Mirrors the segment-duration math in
-    /// `BasalRateSchedule.total()` (gap to the next item's `startTime`, last segment
-    /// running to a 24-hour repeat interval — which all `DailyValueSchedule` /
-    /// `DailyQuantitySchedule` / `GlucoseRangeSchedule` instances share). Adding or
-    /// removing schedule cut-points without changing actual delivery does not move
-    /// the reported average.
-    private static func timeWeightedAverage<T>(items: [RepeatingScheduleValue<T>], transform: (T) -> Double) -> Double? {
-        guard !items.isEmpty else { return nil }
-        let repeatInterval: TimeInterval = TimeInterval(hours: 24)
-        var weightedSum: Double = 0
-        var totalDuration: TimeInterval = 0
-        for (index, item) in items.enumerated() {
-            let endTime: TimeInterval = index < items.count - 1 ? items[index + 1].startTime : repeatInterval
-            let duration = endTime - item.startTime
-            guard duration > 0 else { continue }
-            weightedSum += transform(item.value) * duration
-            totalDuration += duration
-        }
-        guard totalDuration > 0 else { return nil }
-        return weightedSum / totalDuration
+    private static func sameSchedule(_ a: DailyQuantitySchedule<Double>?, _ b: DailyQuantitySchedule<Double>?) -> Bool {
+        a?.unit == b?.unit && a?.items == b?.items
     }
 }
