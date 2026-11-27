@@ -151,4 +151,27 @@ public enum TherapySettingHistoryFilter {
     private static func sameSchedule(_ a: DailyQuantitySchedule<Double>?, _ b: DailyQuantitySchedule<Double>?) -> Bool {
         a?.unit == b?.unit && a?.items == b?.items
     }
+
+    /// Insulin sensitivity values in `glucoseUnit` (mg/dL or mmol/L), meaning that glucose
+    /// change per unit of insulin.
+    ///
+    /// Loop stores an `InsulinSensitivitySchedule` with only the glucose unit (mg/dL or
+    /// mmol/L, see `GlucoseSchedule.swift`), but a schedule built with the full
+    /// "glucose per insulin unit" unit is accepted too. Values whose unit can't be
+    /// converted are dropped rather than crashing (HealthKit raises on incompatible units).
+    public static func insulinSensitivityItems(_ schedule: InsulinSensitivitySchedule, in glucoseUnit: HKUnit) -> [RepeatingScheduleValue<Double>] {
+        let perInsulinUnit = HKUnit.internationalUnit()
+        let sourceUnit: HKUnit
+        if HKQuantity(unit: schedule.unit, doubleValue: 1).is(compatibleWith: glucoseUnit) {
+            sourceUnit = schedule.unit
+        } else if HKQuantity(unit: schedule.unit, doubleValue: 1).is(compatibleWith: glucoseUnit.unitDivided(by: perInsulinUnit)) {
+            // Same quantity per unit of insulin: multiply back out to the plain glucose unit.
+            sourceUnit = schedule.unit.unitMultiplied(by: perInsulinUnit)
+        } else {
+            return []
+        }
+        return schedule.items.map {
+            RepeatingScheduleValue(startTime: $0.startTime, value: HKQuantity(unit: sourceUnit, doubleValue: $0.value).doubleValue(for: glucoseUnit))
+        }
+    }
 }

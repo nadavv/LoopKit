@@ -182,9 +182,10 @@ public struct TherapySettingHistoryView: View {
                              displayUnit: .gram(),
                              format: { formatNumber($0, maxFractionDigits: 1) })
             case .insulinSensitivity:
-                scheduleRows(newer: newer.insulinSensitivitySchedule.map { ($0.items, $0.unit) },
-                             older: older.insulinSensitivitySchedule.map { ($0.items, $0.unit) },
-                             displayUnit: displayGlucosePreference.unit.unitDivided(by: .internationalUnit()),
+                let glucoseUnit = displayGlucosePreference.unit
+                scheduleRows(newer: newer.insulinSensitivitySchedule.map { (TherapySettingHistoryFilter.insulinSensitivityItems($0, in: glucoseUnit), glucoseUnit) },
+                             older: older.insulinSensitivitySchedule.map { (TherapySettingHistoryFilter.insulinSensitivityItems($0, in: glucoseUnit), glucoseUnit) },
+                             displayUnit: glucoseUnit,
                              format: formatGlucose)
             case .glucoseTargetRange:
                 correctionRangeRows(newer: newer, older: older)
@@ -493,9 +494,9 @@ public struct TherapySettingHistoryView: View {
                                    previous: previous.map { $0.carbRatioSchedule.map { convertItems($0.items, from: $0.unit, to: .gram()) } },
                                    format: { formatNumber($0, maxFractionDigits: 1) + " g/U" })
         case .insulinSensitivity:
-            let isfUnit = glucoseUnit.unitDivided(by: .internationalUnit())
-            return scheduleSummary(settings.insulinSensitivitySchedule.map { convertItems($0.items, from: $0.unit, to: isfUnit) },
-                                   previous: previous.map { $0.insulinSensitivitySchedule.map { convertItems($0.items, from: $0.unit, to: isfUnit) } },
+            let isfItems = { (schedule: InsulinSensitivitySchedule) in TherapySettingHistoryFilter.insulinSensitivityItems(schedule, in: glucoseUnit) }
+            return scheduleSummary(settings.insulinSensitivitySchedule.map(isfItems),
+                                   previous: previous.map { $0.insulinSensitivitySchedule.map(isfItems) },
                                    format: { formatGlucose($0) + " " + glucoseUnitLabel + "/U" })
         case .glucoseTargetRange:
             return scheduleSummary(settings.glucoseTargetRangeSchedule.map { rangeItems($0, unit: glucoseUnit) },

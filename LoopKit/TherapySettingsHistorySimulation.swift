@@ -98,7 +98,7 @@ public enum TherapySettingsHistorySimulation {
                 suspendThreshold: GlucoseThreshold(unit: mgdL, value: suspendThreshold),
                 defaultRapidActingModel: StoredInsulinModel(modelType: .rapidAdult, delay: 600, actionDuration: 21600, peakActivity: 4500),
                 basalRateSchedule: BasalRateSchedule(dailyItems: items(basal)),
-                insulinSensitivitySchedule: InsulinSensitivitySchedule(unit: mgdL.unitDivided(by: .internationalUnit()), dailyItems: items(isf)),
+                insulinSensitivitySchedule: InsulinSensitivitySchedule(unit: mgdL, dailyItems: items(isf)),  // Loop stores ISF in the glucose unit only
                 carbRatioSchedule: CarbRatioSchedule(unit: .gram(), dailyItems: items(carbRatio)),
                 bloodGlucoseUnit: mgdL
             )

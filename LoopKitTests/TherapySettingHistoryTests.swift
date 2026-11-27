@@ -445,3 +445,50 @@ class TherapySettingHistoryFilterTests: XCTestCase {
     }
 
 }
+
+// MARK: - Insulin sensitivity units
+
+class InsulinSensitivityHistoryUnitTests: XCTestCase {
+
+    private func schedule(unit: HKUnit, _ values: [(Double, Double)]) -> InsulinSensitivitySchedule {
+        InsulinSensitivitySchedule(unit: unit, dailyItems: values.map { RepeatingScheduleValue(startTime: .hours($0.0), value: $0.1) })!
+    }
+
+    func testStoredGlucoseUnit_mgdL_shownAsIs() {
+        // This is how Loop stores it on a real phone (see the Insulin Sensitivities editor).
+        let isf = schedule(unit: .milligramsPerDeciliter, [(0, 50), (6, 45)])
+        let items = TherapySettingHistoryFilter.insulinSensitivityItems(isf, in: .milligramsPerDeciliter)
+        XCTAssertEqual(items.map(\.startTime), [0, .hours(6)])
+        XCTAssertEqual(items.map(\.value), [50, 45])
+    }
+
+    func testPerInsulinUnitForm_accepted() {
+        let isf = schedule(unit: HKUnit.milligramsPerDeciliter.unitDivided(by: .internationalUnit()), [(0, 50)])
+        XCTAssertEqual(TherapySettingHistoryFilter.insulinSensitivityItems(isf, in: .milligramsPerDeciliter).map(\.value), [50])
+    }
+
+    func testMmolSchedule_shownInMgdL() {
+        let isf = schedule(unit: .millimolesPerLiter, [(0, 2.5)])
+        let value = TherapySettingHistoryFilter.insulinSensitivityItems(isf, in: .milligramsPerDeciliter).first?.value
+        XCTAssertEqual(value ?? 0, 45.04, accuracy: 0.1)
+    }
+
+    func testMgdLSchedule_shownInMmol() {
+        let isf = schedule(unit: .milligramsPerDeciliter, [(0, 45)])
+        let value = TherapySettingHistoryFilter.insulinSensitivityItems(isf, in: .millimolesPerLiter).first?.value
+        XCTAssertEqual(value ?? 0, 2.5, accuracy: 0.01)
+    }
+
+    func testIncompatibleUnit_dropsValuesWithoutCrashing() {
+        let isf = schedule(unit: .gram(), [(0, 10)])
+        XCTAssertEqual(TherapySettingHistoryFilter.insulinSensitivityItems(isf, in: .milligramsPerDeciliter).count, 0)
+    }
+
+    func testRealStoredSchedules_produceTimelineChanges() {
+        let old = schedule(unit: .milligramsPerDeciliter, [(0, 50), (6, 45)])
+        let new = schedule(unit: .milligramsPerDeciliter, [(0, 50), (7, 45), (20, 52)])
+        let changes = TherapyScheduleDiff.changes(from: TherapySettingHistoryFilter.insulinSensitivityItems(old, in: .milligramsPerDeciliter),
+                                                  to: TherapySettingHistoryFilter.insulinSensitivityItems(new, in: .milligramsPerDeciliter))
+        XCTAssertEqual(changes, [.moved(from: .hours(6), to: .hours(7), value: 45), .added(at: .hours(20), value: 52)])
+    }
+}
